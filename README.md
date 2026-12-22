@@ -2,20 +2,32 @@
 
 Schema-driven Excel and CSV validation, template generation, and error export engine for TypeScript, Node.js, and React/Next.js.
 
-## Features
+## Subpath Exports
 
-- **Single Schema, Full Type Inference**: Define columns once with `defineSheetSchema` and `col.*` builders and infer row types via `InferSheetRow<typeof schema>`.
-- **Header Resolution & Fuzzy Matching**: Case- and punctuation-insensitive header matching with aliases, manual remapping (`patchColumnMapping`), and Levenshtein typo suggestions.
-- **Built for Large Sheets**: Compact `string[][]` matrix storage, sparse `Map<rowIdx, Record<colIdx, CellError>>` error maps (zero allocation for valid rows), chunked async validation, and `AbortSignal` cancellation.
-- **O(1) Incremental Cell Patching**: `patchCell(rowIdx, colIdx, value)` re-validates only the edited cell, dependent `rowRules`, and `.unique()` peer rows.
-- **Zero-Dep CSV & Optional SheetJS**: Built-in RFC-4180 CSV parser/serializer with UTF-8 BOM support, plus a lazy-loaded `xlsx` adapter for `.xlsx`/`.xls` files.
+| Entrypoint | Purpose | Runtime |
+| --- | --- | --- |
+| `sheetguard` | Schema DSL, header resolver, chunked validator, CSV & SheetJS adapters | Node.js / Browser / SSR / Workers |
+| `sheetguard/template` | Styled `.xlsx` template generator with native Excel dropdowns & Instructions sheet | Node.js / Browser / Server Actions |
+| `sheetguard/exporter` | Visual error-highlighted `.xlsx` reports & clean canonical `.xlsx`/`.csv` exports | Node.js / Browser / Server Actions |
+| `sheetguard/react` | `'use client'` hooks (`useSheetValidator`, `useSheetStaging`) with Undo/Redo | React 18/19, Next.js App Router |
+
+## Installation
+
+```bash
+pnpm add sheetguard
+# Optional peer dependencies depending on which features you use:
+pnpm add xlsx      # Reading .xlsx/.xls files
+pnpm add exceljs   # Styled .xlsx templates & error-highlighted .xlsx exports
+```
 
 ## Quick Start
 
-```ts
-import { col, defineSheetSchema, validateWorkbook, type InferSheetRow } from 'sheetguard';
+### 1. Define a Schema Once
 
-const loansSchema = defineSheetSchema({
+```ts
+import { col, defineSheetSchema, type InferSheetRow } from 'sheetguard';
+
+export const loansSchema = defineSheetSchema({
   id: 'core-loans',
   sheetName: 'Core_Loans',
   columns: {
@@ -26,16 +38,19 @@ const loansSchema = defineSheetSchema({
       .trim()
       .minLength(6)
       .unique()
+      .example('LN-2026-000142')
       .required(),
     segment: col
       .enum(['CORPORATE', 'SME', 'RETAIL'] as const)
       .label('Segment')
       .caseInsensitive()
+      .example('SME')
       .required(),
     balance: col
       .number({ stripCurrency: true, allowCommas: true })
       .label('Outstanding Balance')
       .min(0)
+      .example(250000.5)
       .required(),
     disbursementDate: col.date({ formats: ['YYYY-MM-DD', 'EXCEL_SERIAL'] }).required(),
     maturityDate: col.date({ formats: ['YYYY-MM-DD', 'EXCEL_SERIAL'] }).required(),
@@ -57,8 +72,20 @@ const loansSchema = defineSheetSchema({
   ],
 });
 
-type LoanRow = InferSheetRow<typeof loansSchema>;
+export type LoanRow = InferSheetRow<typeof loansSchema>;
+```
 
+### 2. Generate Template, Validate, and Export Reports
+
+```ts
+import { validateWorkbook } from 'sheetguard';
+import { generateTemplate } from 'sheetguard/template';
+import { exportCleanWorkbook, exportErrorReport } from 'sheetguard/exporter';
+
+// Styled .xlsx template with native Excel dropdowns and Instructions sheet
+const templateBytes = await generateTemplate(loansSchema, { includeSampleRows: 2 });
+
+// Chunked validation with progress and AbortSignal support
 const result = await validateWorkbook(file, loansSchema, {
   chunkSize: 10_000,
   onProgress: ({ percent, processedRows, errorCells }) => {
@@ -66,10 +93,49 @@ const result = await validateWorkbook(file, loansSchema, {
   },
 });
 
-if (result.isValid) {
-  const rows: LoanRow[] = result.toTypedRows({ onlyValid: true });
+// Red-highlighted cells + native Excel cell comments + __VALIDATION_ERRORS__ summary
+if (!result.isValid) {
+  const errorReportBytes = await exportErrorReport(result, { mode: 'invalid-only' });
+}
+
+// Clean canonical output (.xlsx or UTF-8 BOM .csv) or typed JSON rows
+const validRows = result.toTypedRows({ onlyValid: true });
+const cleanXlsxBytes = await exportCleanWorkbook(result, { format: 'xlsx', onlyValid: true });
+```
+
+### 3. React / Next.js Client Component
+
+```tsx
+'use client';
+
+import { useSheetValidator } from 'sheetguard/react';
+import { loansSchema } from './loansSchema';
+
+export function LoanImportWorkbench() {
+  const {
+    status,
+    progress,
+    result,
+    validateFile,
+    patchCell,
+    patchColumnMapping,
+    undo,
+    redo,
+    downloadTemplate,
+    downloadErrorReport,
+    downloadCleanWorkbook,
+  } = useSheetValidator(loansSchema);
+
+  // Connect to any table UI (shadcn/ui, TanStack Virtual, MUI, etc.)
 }
 ```
+
+## Performance
+
+Measured via `tests/benchmarks/validate100k.test.ts` (100,000 rows × 5 columns including `.unique()`, date parsing, enum lookup, and cross-column `rowRules`):
+
+- **Full 100k-row validation**: ~1.0s
+- **Incremental `patchCell()` on a 100k-row sheet**: < 1ms (O(1) single-cell + uniqueness peer delta)
 
 ## Development
 
