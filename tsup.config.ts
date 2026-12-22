@@ -22,8 +22,10 @@ export default defineConfig([
     },
   },
   // React hooks bundle marked with 'use client' for Next.js App Router compatibility.
+  // Rollup tree-shaking strips module-level directives, so rely on esbuild directly here.
   {
     ...shared,
+    treeshake: false,
     clean: false,
     entry: {
       'react/index': 'src/react/index.ts',
