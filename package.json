@@ -19,6 +19,16 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
       "require": "./dist/index.cjs"
+    },
+    "./template": {
+      "types": "./dist/template/index.d.ts",
+      "import": "./dist/template/index.js",
+      "require": "./dist/template/index.cjs"
+    },
+    "./exporter": {
+      "types": "./dist/exporter/index.d.ts",
+      "import": "./dist/exporter/index.js",
+      "require": "./dist/exporter/index.cjs"
     }
   },
   "scripts": {
