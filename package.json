@@ -1,0 +1,68 @@
+{
+  "name": "sheetguard",
+  "version": "0.1.0",
+  "description": "Schema-driven Excel and CSV validation, template generation, and error export engine.",
+  "license": "MIT",
+  "author": "Sohag Sheik",
+  "type": "module",
+  "sideEffects": false,
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    }
+  },
+  "scripts": {
+    "build": "tsup",
+    "dev": "tsup --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage"
+  },
+  "keywords": [
+    "excel",
+    "xlsx",
+    "csv",
+    "validation",
+    "schema",
+    "typescript",
+    "spreadsheet",
+    "template"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "peerDependencies": {
+    "exceljs": ">=4.0.0",
+    "react": ">=18.0.0",
+    "xlsx": ">=0.18.0"
+  },
+  "peerDependenciesMeta": {
+    "exceljs": {
+      "optional": true
+    },
+    "react": {
+      "optional": true
+    },
+    "xlsx": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsup": "^8.3.5",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8",
+    "xlsx": "^0.18.5"
+  }
+}
