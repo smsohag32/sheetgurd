@@ -1,3 +1,4 @@
+import { copyFileSync, mkdirSync } from 'node:fs';
 import { defineConfig } from 'tsup';
 
 const shared = {
@@ -7,7 +8,7 @@ const shared = {
   treeshake: true,
   splitting: false,
   target: 'es2022',
-  external: ['xlsx', 'exceljs', 'react'],
+  external: ['xlsx', 'exceljs', 'react', 'react/jsx-runtime'],
 };
 
 export default defineConfig([
@@ -21,7 +22,7 @@ export default defineConfig([
       'exporter/index': 'src/exporter/index.ts',
     },
   },
-  // React hooks bundle marked with 'use client' for Next.js App Router compatibility.
+  // Client-only React hooks and UI bundles marked with 'use client' for Next.js App Router.
   // Rollup tree-shaking strips module-level directives, so rely on esbuild directly here.
   {
     ...shared,
@@ -29,9 +30,14 @@ export default defineConfig([
     clean: false,
     entry: {
       'react/index': 'src/react/index.ts',
+      'ui/index': 'src/ui/index.ts',
     },
     banner: {
       js: "'use client';",
+    },
+    async onSuccess() {
+      mkdirSync('dist/ui', { recursive: true });
+      copyFileSync('src/ui/styles.css', 'dist/ui/styles.css');
     },
   },
 ]);

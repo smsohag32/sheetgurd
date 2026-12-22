@@ -10,6 +10,8 @@ Schema-driven Excel and CSV validation, template generation, and error export en
 | `sheetguard/template` | Styled `.xlsx` template generator with native Excel dropdowns & Instructions sheet | Node.js / Browser / Server Actions |
 | `sheetguard/exporter` | Visual error-highlighted `.xlsx` reports & clean canonical `.xlsx`/`.csv` exports | Node.js / Browser / Server Actions |
 | `sheetguard/react` | `'use client'` hooks (`useSheetValidator`, `useSheetStaging`) with Undo/Redo | React 18/19, Next.js App Router |
+| `sheetguard/ui` | Drop-in customizable `<SheetGuardWorkbench />`, `<SheetGrid />`, `<ColumnMapper />`, `<SheetDropzone />` | React 18/19, Next.js App Router |
+| `sheetguard/ui/styles.css` | Opt-in CSS variables theme (`--sg-*`) with light & dark mode | Optional stylesheet |
 
 ## Installation
 
@@ -127,6 +129,32 @@ export function LoanImportWorkbench() {
   } = useSheetValidator(loansSchema);
 
   // Connect to any table UI (shadcn/ui, TanStack Virtual, MUI, etc.)
+}
+```
+
+### 4. Drop-in Customizable UI (`sheetguard/ui`)
+
+```tsx
+'use client';
+
+import { SheetGuardWorkbench } from 'sheetguard/ui';
+import 'sheetguard/ui/styles.css';
+import { loansSchema } from './loansSchema';
+
+export function LoanUploadPage() {
+  return (
+    <SheetGuardWorkbench
+      schema={loansSchema}
+      subtitle="Upload monthly core loan snapshot (.xlsx or .csv)"
+      // Customize any slot with Tailwind, CSS Modules, or pass `unstyled`
+      classNames={{
+        primaryButton: 'bg-indigo-600 hover:bg-indigo-700',
+      }}
+      onComplete={(validRows) => {
+        console.log('Ready to submit:', validRows.length);
+      }}
+    />
+  );
 }
 ```
 
