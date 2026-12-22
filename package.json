@@ -4,6 +4,17 @@
   "description": "Schema-driven Excel and CSV validation, template generation, and error export engine.",
   "license": "MIT",
   "author": "Sohag Sheik",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/smsohag32/sheetgurd.git"
+  },
+  "homepage": "https://github.com/smsohag32/sheetgurd#readme",
+  "bugs": {
+    "url": "https://github.com/smsohag32/sheetgurd/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
   "sideEffects": false,
   "files": [
@@ -48,7 +59,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:coverage": "vitest run --coverage"
+    "test:coverage": "vitest run --coverage",
+    "prepublishOnly": "pnpm typecheck && pnpm test && pnpm build"
   },
   "keywords": [
     "excel",
