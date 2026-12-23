@@ -9,6 +9,8 @@
 import { useMemo, useState } from 'react';
 import type { ColumnRecord } from '../core/schema/defineSheetSchema.js';
 import type { ValidationResult } from '../core/validator/validateWorkbook.js';
+import type { CellEditEntry } from '../react/useSheetValidator.js';
+import { EditHistoryDrawer } from './EditHistoryDrawer.js';
 import { cx, slotProps, type SheetGuardStylingProps } from './types.js';
 
 export type GridFilterMode = 'all' | 'errors';
@@ -22,6 +24,9 @@ export interface SheetGridProps<TColumns extends ColumnRecord> extends SheetGuar
   canRedo?: boolean;
   onUndo?: () => void;
   onRedo?: () => void;
+  /** Session edit history rendered in a compact pill + slide-over drawer before Undo. */
+  editHistory?: readonly CellEditEntry[];
+  onRevertEdit?: (editId: string) => void;
   defaultPageSize?: number;
 }
 
@@ -56,12 +61,16 @@ export function SheetGrid<TColumns extends ColumnRecord>({
   canRedo = false,
   onUndo,
   onRedo,
+  editHistory,
+  onRevertEdit,
   defaultPageSize = 25,
   unstyled,
   classNames,
   styles,
+  theme,
 }: SheetGridProps<TColumns>) {
-  const styling: SheetGuardStylingProps = { unstyled, classNames, styles };
+  const styling: SheetGuardStylingProps = { unstyled, classNames, styles, theme };
+  const [historyOpen, setHistoryOpen] = useState(false);
 
   const [filterMode, setFilterMode] = useState<GridFilterMode>(
     result.invalidRowCount > 0 ? 'errors' : 'all',
@@ -170,6 +179,20 @@ export function SheetGrid<TColumns extends ColumnRecord>({
               setPage(1);
             }}
           />
+
+          {editHistory !== undefined && (
+            <button
+              type="button"
+              className={!unstyled ? 'sg-history-pill' : undefined}
+              onClick={() => setHistoryOpen(true)}
+              title="View inline edit history"
+            >
+              <span>Edits</span>
+              <span className={!unstyled ? 'sg-history-pill-count' : undefined}>
+                {numberFmt.format(editHistory.length)}
+              </span>
+            </button>
+          )}
 
           {onUndo && (
             <button
@@ -408,6 +431,16 @@ export function SheetGrid<TColumns extends ColumnRecord>({
           )}
         </div>
       </div>
+      {editHistory !== undefined && (
+        <EditHistoryDrawer
+          open={historyOpen}
+          onClose={() => setHistoryOpen(false)}
+          entries={editHistory}
+          onRevertEdit={onRevertEdit}
+          onUndoLast={canUndo ? onUndo : undefined}
+          {...styling}
+        />
+      )}
     </div>
   );
 }

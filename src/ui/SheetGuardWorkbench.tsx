@@ -91,11 +91,13 @@ export function SheetGuardWorkbench<TColumns extends ColumnRecord>({
     revision,
     canUndo,
     canRedo,
+    editHistory,
     validateFile,
     patchCell,
     patchColumnMapping,
     undo,
     redo,
+    revertEdit,
     downloadTemplate,
     downloadErrorReport,
     downloadCleanWorkbook,
@@ -265,6 +267,10 @@ export function SheetGuardWorkbench<TColumns extends ColumnRecord>({
             canRedo={canRedo}
             onUndo={undo}
             onRedo={redo}
+            editHistory={editHistory}
+            onRevertEdit={(id) => {
+              revertEdit(id);
+            }}
             {...styling}
           />
 
