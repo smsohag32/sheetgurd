@@ -1,12 +1,15 @@
 /**
- * Interactive header-mapping panel surfaced when uploaded headers do not match
- * all required schema columns. Displays one-click Levenshtein fuzzy suggestions
- * alongside manual column dropdowns.
+ * Compact, missing-column-first header mapper (`ColumnMapper`).
+ *
+ * Instead of dumping every unrecognized column from a mismatched file into a
+ * huge vertical list, this component focuses on the missing required schema
+ * columns (1 row per missing required field) and surfaces a clear wrong-template
+ * alert when header overlap is low.
  */
 
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { ColumnRecord, SheetSchema } from '../core/schema/defineSheetSchema.js';
-import type { HeaderDiagnostics } from '../core/types.js';
+import type { HeaderDiagnostics, UnmappedHeader } from '../core/types.js';
 import { slotProps, type SheetGuardStylingProps } from './types.js';
 
 export interface ColumnMapperProps<TColumns extends ColumnRecord> extends SheetGuardStylingProps {
@@ -24,44 +27,143 @@ export function ColumnMapper<TColumns extends ColumnRecord>({
   styles,
 }: ColumnMapperProps<TColumns>) {
   const styling: SheetGuardStylingProps = { unstyled, classNames, styles };
+  const [showOptional, setShowOptional] = useState(false);
 
-  const [draft, setDraft] = useState<Record<number, string>>(() => {
-    const initial: Record<number, string> = {};
+  // State maps canonical `columnKey -> file colIndex` for clean 1-to-1 binding.
+  const [keyToColIdx, setKeyToColIdx] = useState<Record<string, number>>(() => {
+    const initial: Record<string, number> = {};
     for (const item of diagnostics.resolved) {
-      initial[item.colIndex] = item.columnKey;
+      initial[item.columnKey] = item.colIndex;
     }
     return initial;
   });
 
-  const handleSelect = (colIndex: number, targetKey: string) => {
-    setDraft((prev) => {
+  // Reverse lookup of fuzzy suggestions keyed by target schema `columnKey`.
+  const suggestionByKey = useMemo(() => {
+    const map = new Map<string, UnmappedHeader>();
+    for (const item of diagnostics.unmapped) {
+      const targetKey = item.suggestion?.columnKey;
+      if (!targetKey) continue;
+      const existing = map.get(targetKey);
+      if (!existing || item.suggestion!.distance < existing.suggestion!.distance) {
+        map.set(targetKey, item);
+      }
+    }
+    return map;
+  }, [diagnostics.unmapped]);
+
+  const missingRequiredKeys = diagnostics.missingRequired;
+  const missingOptionalKeys = useMemo(
+    () =>
+      schema.columnKeys.filter(
+        (key) =>
+          !diagnostics.columnKeyToIndex.has(key) &&
+          !schema.columns[key]?.config.required,
+      ),
+    [schema, diagnostics.columnKeyToIndex],
+  );
+
+  const totalExpected = schema.columnKeys.length;
+  const matchedCount = diagnostics.resolved.length;
+  const isLikelyWrongTemplate =
+    diagnostics.unmapped.length > totalExpected ||
+    (totalExpected > 0 && matchedCount / totalExpected < 0.5);
+
+  const assignColumn = (columnKey: string, colIndexValue: string) => {
+    setKeyToColIdx((prev) => {
       const next = { ...prev };
-      if (targetKey === '') {
-        delete next[colIndex];
+      if (colIndexValue === '') {
+        delete next[columnKey];
       } else {
-        // Ensure a schema column isn't bound to two file columns simultaneously.
-        for (const [idxStr, existingKey] of Object.entries(next)) {
-          if (existingKey === targetKey) {
-            delete next[Number(idxStr)];
+        const parsedIdx = Number(colIndexValue);
+        // Prevent two schema columns from claiming the same file column.
+        for (const [k, existingIdx] of Object.entries(next)) {
+          if (existingIdx === parsedIdx) {
+            delete next[k];
           }
         }
-        next[colIndex] = targetKey;
+        next[columnKey] = parsedIdx;
       }
       return next;
     });
+  };
+
+  const handleApply = () => {
+    const manualMapping: Record<number, string> = {};
+    for (const [columnKey, colIdx] of Object.entries(keyToColIdx)) {
+      manualMapping[colIdx] = columnKey;
+    }
+    onApplyMapping(manualMapping);
+  };
+
+  const renderMappingRow = (columnKey: string, required: boolean) => {
+    const colDef = schema.columns[columnKey];
+    const label = colDef?.config.label ?? columnKey;
+    const selectedIdx = keyToColIdx[columnKey];
+    const suggested = suggestionByKey.get(columnKey);
+
+    return (
+      <div key={columnKey} {...slotProps('mapperRow', 'sg-mapper-row', styling)}>
+        <div>
+          <strong style={{ fontSize: 13 }}>
+            {label}
+            {required && <span style={{ color: 'var(--sg-danger, #dc2626)' }}> *</span>}
+          </strong>
+          {suggested && selectedIdx !== suggested.colIndex && (
+            <div style={{ marginTop: 3, fontSize: 12, opacity: 0.85 }}>
+              Suggested: <em>{suggested.rawHeader}</em>{' '}
+              <button
+                type="button"
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  padding: 0,
+                  textDecoration: 'underline',
+                  cursor: 'pointer',
+                  color: 'inherit',
+                  fontWeight: 600,
+                }}
+                onClick={() => assignColumn(columnKey, String(suggested.colIndex))}
+              >
+                Use
+              </button>
+            </div>
+          )}
+        </div>
+
+        <select
+          className={!unstyled ? 'sg-select' : undefined}
+          value={selectedIdx !== undefined ? String(selectedIdx) : ''}
+          aria-label={`Select file column for ${label}`}
+          onChange={(e) => assignColumn(columnKey, e.target.value)}
+        >
+          <option value="">-- Select uploaded column --</option>
+          {diagnostics.unmapped.map((item) => (
+            <option key={item.colIndex} value={String(item.colIndex)}>
+              {item.rawHeader || `Column ${item.colIndex + 1}`} (Col #{item.colIndex + 1})
+            </option>
+          ))}
+        </select>
+
+        <span style={{ fontSize: 11, opacity: 0.7 }}>
+          {required ? 'Required' : 'Optional'}
+        </span>
+      </div>
+    );
   };
 
   return (
     <div {...slotProps('mapper', 'sg-mapper', styling)}>
       <div className={!unstyled ? 'sg-header' : undefined}>
         <div>
-          <strong style={{ fontSize: 14 }}>Column Mapping Required</strong>
-          {diagnostics.missingRequired.length > 0 && (
+          <strong style={{ fontSize: 14 }}>
+            Map Missing Columns ({missingRequiredKeys.length} required)
+          </strong>
+          {isLikelyWrongTemplate && (
             <p className={!unstyled ? 'sg-subtitle' : undefined}>
-              Missing required columns:{' '}
-              {diagnostics.missingRequired
-                .map((key) => schema.columns[key]?.config.label ?? key)
-                .join(', ')}
+              This file may not match the expected <strong>{schema.title}</strong> template — only{' '}
+              {matchedCount} of {totalExpected} expected columns matched (
+              {diagnostics.unmapped.length} extra headers ignored).
             </p>
           )}
         </div>
@@ -69,63 +171,41 @@ export function ColumnMapper<TColumns extends ColumnRecord>({
         <button
           type="button"
           {...slotProps('primaryButton', 'sg-btn sg-btn-primary', styling)}
-          onClick={() => onApplyMapping(draft)}
+          onClick={handleApply}
         >
           Apply Mapping &amp; Re-validate
         </button>
       </div>
 
-      {diagnostics.unmapped.map((item) => {
-        const selectedKey = draft[item.colIndex] ?? '';
-        return (
-          <div key={item.colIndex} {...slotProps('mapperRow', 'sg-mapper-row', styling)}>
-            <div>
-              <strong>{item.rawHeader || `(Column ${item.colIndex + 1})`}</strong>
-              {item.suggestion && selectedKey !== item.suggestion.columnKey && (
-                <div style={{ marginTop: 4, fontSize: 12 }}>
-                  Did you mean <em>{item.suggestion.label}</em>?{' '}
-                  <button
-                    type="button"
-                    style={{
-                      background: 'none',
-                      border: 'none',
-                      padding: 0,
-                      textDecoration: 'underline',
-                      cursor: 'pointer',
-                      color: 'inherit',
-                      fontWeight: 600,
-                    }}
-                    onClick={() => handleSelect(item.colIndex, item.suggestion!.columnKey)}
-                  >
-                    Use suggestion
-                  </button>
-                </div>
-              )}
+      {missingRequiredKeys.map((key) => renderMappingRow(key, true))}
+
+      {missingOptionalKeys.length > 0 && diagnostics.unmapped.length > 0 && (
+        <div>
+          <button
+            type="button"
+            style={{
+              background: 'none',
+              border: 'none',
+              padding: 0,
+              fontSize: 12,
+              cursor: 'pointer',
+              textDecoration: 'underline',
+              color: 'var(--sg-text-muted, inherit)',
+            }}
+            onClick={() => setShowOptional((v) => !v)}
+          >
+            {showOptional
+              ? 'Hide optional columns'
+              : `Map optional columns (${missingOptionalKeys.length} unmatched)`}
+          </button>
+
+          {showOptional && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 }}>
+              {missingOptionalKeys.map((key) => renderMappingRow(key, false))}
             </div>
-
-            <select
-              className={!unstyled ? 'sg-select' : undefined}
-              value={selectedKey}
-              aria-label={`Map header ${item.rawHeader}`}
-              onChange={(e) => handleSelect(item.colIndex, e.target.value)}
-            >
-              <option value="">-- Ignore column --</option>
-              {schema.columnKeys.map((key) => {
-                const colDef = schema.columns[key]!;
-                const label = colDef.config.label ?? key;
-                return (
-                  <option key={key} value={key}>
-                    {label}
-                    {colDef.config.required ? ' *' : ''}
-                  </option>
-                );
-              })}
-            </select>
-
-            <span style={{ fontSize: 12, opacity: 0.7 }}>Col #{item.colIndex + 1}</span>
-          </div>
-        );
-      })}
+          )}
+        </div>
+      )}
     </div>
   );
 }
