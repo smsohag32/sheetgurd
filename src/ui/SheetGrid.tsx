@@ -1,16 +1,48 @@
 /**
- * High-scale paginated editable spreadsheet grid (`SheetGrid`).
+ * High-scale, Microsoft Excel-grade virtualized spreadsheet editor (`SheetGrid`).
  *
- * Slices only the active page of row indices from `result.matrix` so 100k–500k
- * row imports stay responsive. Clicking any cell opens an inline editor wired
- * directly to `result.patchCell()` for O(1) incremental re-validation.
+ * Uses zero-dependency browser-safe virtual scrolling (`MAX_VIRTUAL_SCROLL_HEIGHT = 10M px`)
+ * so spreadsheets with 100k–1M+ rows scroll smoothly at 60 FPS with only ~35 DOM rows
+ * mounted at any moment — no pagination breaks, just pure continuous Excel scrolling.
+ *
+ * Built-in Excel capabilities:
+ * - Cursor-drag rectangular cell selection, row-header drag selection, column-header
+ *   drag selection, and top-left corner Select-All
+ * - 4-directional Excel fill-handle drag (down, up, left, right) + double-click auto-fill
+ * - Excel Name Box (`B4:D8`) & Formula/Value Bar with live validation error inspection
+ * - Full keyboard navigation (Arrows, Shift+Arrows, Ctrl+Arrows, Tab, Enter, F2,
+ *   direct-type editing, Delete/Backspace, Ctrl+A, Ctrl+Z/Y) with auto-scroll into view
+ * - Excel-compatible TSV Copy/Cut/Paste (`Ctrl+C`, `Ctrl+X`, `Ctrl+V`)
+ * - Drag-to-resize column widths, bottom Excel Sheet Tab + Go-to-Row jumper + live
+ *   status-bar aggregations (Count, Sum, Average, Min, Max)
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ClipboardEvent,
+  type KeyboardEvent,
+} from 'react';
 import type { ColumnRecord } from '../core/schema/defineSheetSchema.js';
 import type { ValidationResult } from '../core/validator/validateWorkbook.js';
 import type { CellEditEntry } from '../react/useSheetValidator.js';
 import { EditHistoryDrawer } from './EditHistoryDrawer.js';
+import {
+  colIndexToLetter,
+  computeFillPreview,
+  computeScrollTopForRow,
+  computeSelectionStats,
+  computeVirtualWindow,
+  formatRangeRef,
+  normalizeRange,
+  parseClipboardTsv,
+  serializeRangeToTsv,
+  type CellRange,
+  type FillPreviewBounds,
+} from './gridUtils.js';
 import { SheetSelect } from './SheetSelect.js';
 import { cx, slotProps, type SheetGuardStylingProps } from './types.js';
 
@@ -30,38 +62,20 @@ export interface SheetGridProps<TColumns extends ColumnRecord> extends SheetGuar
   /** Session edit history rendered in a compact pill + slide-over drawer before Undo. */
   editHistory?: readonly CellEditEntry[];
   onRevertEdit?: (editId: string) => void;
+  /** Initial filter tab (`'all'` by default so the full Excel sheet is immediately visible). */
+  defaultFilterMode?: GridFilterMode;
+  /** Viewport max height in pixels for the virtualized scroll container (default: `520`). */
+  height?: number;
+  /** Fixed row height in pixels used by the virtual scroll engine (default: `34`). */
+  rowHeight?: number;
+  /** @deprecated SheetGrid now uses continuous million-row virtual scrolling instead of pagination. */
   defaultPageSize?: number;
 }
 
-interface CellRange {
-  anchorVisPos: number;
-  anchorCol: number;
-  focusVisPos: number;
-  focusCol: number;
-}
+type DragMode = 'none' | 'cell' | 'row' | 'col' | 'fill' | 'resize-col';
 
 const numberFmt = new Intl.NumberFormat();
-
-/**
- * Generates compact sliding-window page numbers with ellipsis markers
- * (e.g. `[1, '…', 4, 5, 6, 7, 8, '…', 1000]`).
- */
-function buildPageWindow(currentPage: number, totalPages: number): Array<number | 'ellipsis'> {
-  if (totalPages <= 7) {
-    return Array.from({ length: totalPages }, (_, i) => i + 1);
-  }
-
-  const pages: Array<number | 'ellipsis'> = [1];
-  const start = Math.max(2, currentPage - 1);
-  const end = Math.min(totalPages - 1, currentPage + 1);
-
-  if (start > 2) pages.push('ellipsis');
-  for (let p = start; p <= end; p++) pages.push(p);
-  if (end < totalPages - 1) pages.push('ellipsis');
-  pages.push(totalPages);
-
-  return pages;
-}
+const decimalFmt = new Intl.NumberFormat(undefined, { maximumFractionDigits: 4 });
 
 export function SheetGrid<TColumns extends ColumnRecord>({
   result,
@@ -74,7 +88,9 @@ export function SheetGrid<TColumns extends ColumnRecord>({
   onRedo,
   editHistory,
   onRevertEdit,
-  defaultPageSize = 25,
+  defaultFilterMode = 'all',
+  height = 520,
+  rowHeight = 34,
   unstyled,
   classNames,
   styles,
@@ -83,29 +99,39 @@ export function SheetGrid<TColumns extends ColumnRecord>({
   const styling: SheetGuardStylingProps = { unstyled, classNames, styles, theme };
   const [historyOpen, setHistoryOpen] = useState(false);
 
-  const [filterMode, setFilterMode] = useState<GridFilterMode>(
-    result.invalidRowCount > 0 ? 'errors' : 'all',
-  );
+  const [filterMode, setFilterMode] = useState<GridFilterMode>(defaultFilterMode);
   const [searchQuery, setSearchQuery] = useState('');
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(defaultPageSize);
-  const [jumpInput, setJumpInput] = useState('');
+  const [jumpRowInput, setJumpRowInput] = useState('');
   const [selected, setSelected] = useState<{ rowIndex: number; colIndex: number } | null>(null);
   const [cellRange, setCellRange] = useState<CellRange | null>(null);
   const [selectedRows, setSelectedRows] = useState<Set<number>>(() => new Set());
   const [editing, setEditing] = useState<{ rowIndex: number; colIndex: number; draft: string } | null>(
     null,
   );
+  const [formulaDraft, setFormulaDraft] = useState<string | null>(null);
   const [findOpen, setFindOpen] = useState(false);
   const [findText, setFindText] = useState('');
   const [replaceText, setReplaceText] = useState('');
   const [errorCursor, setErrorCursor] = useState(0);
+  const [colWidths, setColWidths] = useState<Record<number, number>>({});
+  const [fillPreview, setFillPreview] = useState<FillPreviewBounds | null>(null);
+  const [isDraggingUI, setIsDraggingUI] = useState(false);
 
-  // Drag states for rectangular cell selection and Excel-style fill-handle drag-down.
-  const isSelectingRangeRef = useRef(false);
-  const [fillPreviewEndVisPos, setFillPreviewEndVisPos] = useState<number | null>(null);
-  const isFillingRef = useRef(false);
+  // Virtual scroll state
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(height);
+
+  // Refs for smooth pointer tracking without stale closure issues during drag gestures.
+  const tableWrapRef = useRef<HTMLDivElement | null>(null);
+  const scrollRafRef = useRef<number | null>(null);
+  const dragModeRef = useRef<DragMode>('none');
+  const resizeStateRef = useRef<{ colIdx: number; startX: number; startWidth: number } | null>(null);
   const lastCheckedVisPosRef = useRef<number | null>(null);
+  const lastRowHeaderAnchorRef = useRef<number | null>(null);
+  const lastColHeaderAnchorRef = useRef<number | null>(null);
+
+  const headers = result.headers.rawHeaders;
+  const colCount = headers.length;
 
   // Filter row indices without cloning `result.matrix`.
   const filteredRowIndices = useMemo(() => {
@@ -136,83 +162,601 @@ export function SheetGrid<TColumns extends ColumnRecord>({
   }, [result, revision, filterMode, searchQuery]);
 
   const totalFiltered = filteredRowIndices.length;
-  const totalPages = Math.max(1, Math.ceil(totalFiltered / pageSize));
-  const safePage = Math.min(page, totalPages);
-  const pageStart = (safePage - 1) * pageSize;
-  const visibleRowIndices = filteredRowIndices.slice(pageStart, pageStart + pageSize);
-  const pageWindow = buildPageWindow(safePage, totalPages);
 
-  const commitEdit = () => {
-    if (!editing) return;
-    onPatchCell(editing.rowIndex, editing.colIndex, editing.draft);
-    setEditing(null);
-  };
-
-  // Normalized rectangular bounds for active multi-cell range selection.
-  const normalizedRange = useMemo(() => {
-    if (!cellRange) return null;
-    return {
-      minRow: Math.min(cellRange.anchorVisPos, cellRange.focusVisPos),
-      maxRow: Math.max(cellRange.anchorVisPos, cellRange.focusVisPos),
-      minCol: Math.min(cellRange.anchorCol, cellRange.focusCol),
-      maxCol: Math.max(cellRange.anchorCol, cellRange.focusCol),
+  // Track scrollable viewport height dynamically so virtual window adapts to resizes.
+  useEffect(() => {
+    const el = tableWrapRef.current;
+    if (!el) return;
+    const updateSize = () => {
+      const measured = el.clientHeight;
+      if (measured > 0) setViewportHeight(measured);
     };
-  }, [cellRange]);
+    updateSize();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(updateSize);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    return undefined;
+  }, []);
+
+  // Reset scroll and range when filter or search query changes.
+  useEffect(() => {
+    setCellRange(null);
+    setFillPreview(null);
+    setFormulaDraft(null);
+    setScrollTop(0);
+    if (tableWrapRef.current) {
+      tableWrapRef.current.scrollTop = 0;
+    }
+  }, [filterMode, searchQuery]);
+
+  const virtualWindow = useMemo(
+    () => computeVirtualWindow(totalFiltered, rowHeight, viewportHeight, scrollTop, 8),
+    [totalFiltered, rowHeight, viewportHeight, scrollTop],
+  );
+
+  const handleContainerScroll = useCallback(() => {
+    const el = tableWrapRef.current;
+    if (!el) return;
+    if (scrollRafRef.current !== null) return;
+    scrollRafRef.current = window.requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      if (tableWrapRef.current) {
+        setScrollTop(tableWrapRef.current.scrollTop);
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (scrollRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollRafRef.current);
+      }
+    };
+  }, []);
+
+  const scrollRowPosIntoView = useCallback(
+    (targetPos: number, align: 'nearest' | 'center' = 'nearest') => {
+      const el = tableWrapRef.current;
+      if (!el || totalFiltered === 0) return;
+
+      const clamped = Math.max(0, Math.min(totalFiltered - 1, targetPos));
+      if (align === 'nearest') {
+        if (clamped >= virtualWindow.visibleStart && clamped <= virtualWindow.visibleEnd) {
+          return;
+        }
+      }
+
+      const visibleCount = Math.max(1, Math.floor(viewportHeight / rowHeight));
+      const desiredStart =
+        align === 'center'
+          ? Math.max(0, clamped - Math.floor(visibleCount / 2))
+          : clamped < virtualWindow.visibleStart
+            ? clamped
+            : Math.max(0, clamped - visibleCount + 2);
+
+      const nextTop = computeScrollTopForRow(desiredStart, totalFiltered, rowHeight, viewportHeight);
+      el.scrollTop = nextTop;
+      setScrollTop(nextTop);
+    },
+    [totalFiltered, virtualWindow.visibleStart, virtualWindow.visibleEnd, viewportHeight, rowHeight],
+  );
+
+  const normalizedRange = useMemo(() => normalizeRange(cellRange), [cellRange]);
 
   const selectedCellCount = normalizedRange
     ? (normalizedRange.maxRow - normalizedRange.minRow + 1) *
       (normalizedRange.maxCol - normalizedRange.minCol + 1)
     : 0;
 
-  const clearSelectedRange = () => {
+  // Compute live Excel status-bar stats (capped at 100k cells per frame for instant responsiveness).
+  const selectionStats = useMemo(() => {
+    void revision;
+    if (!normalizedRange || selectedCellCount > 100_000) return null;
+    return computeSelectionStats(normalizedRange, filteredRowIndices, result.matrix);
+  }, [normalizedRange, selectedCellCount, filteredRowIndices, result.matrix, revision]);
+
+  const rangeRefLabel = useMemo(
+    () => formatRangeRef(normalizedRange, filteredRowIndices),
+    [normalizedRange, filteredRowIndices],
+  );
+
+  // Full rows selected via row headers (every column included in range).
+  const rangeSelectedFullRowIndices = useMemo(() => {
+    if (!normalizedRange || colCount === 0) return [];
+    if (normalizedRange.minCol !== 0 || normalizedRange.maxCol !== colCount - 1) return [];
+    const rows: number[] = [];
+    for (let visPos = normalizedRange.minRow; visPos <= normalizedRange.maxRow; visPos++) {
+      const rIdx = filteredRowIndices[visPos];
+      if (rIdx !== undefined) rows.push(rIdx);
+    }
+    return rows;
+  }, [normalizedRange, colCount, filteredRowIndices]);
+
+  const focusGrid = useCallback(() => {
+    tableWrapRef.current?.focus({ preventScroll: true });
+  }, []);
+
+  const selectSingleCell = useCallback(
+    (visPos: number, colIdx: number) => {
+      if (totalFiltered === 0 || colCount === 0) return;
+      const clampedVis = Math.max(0, Math.min(totalFiltered - 1, visPos));
+      const clampedCol = Math.max(0, Math.min(colCount - 1, colIdx));
+      const rowIndex = filteredRowIndices[clampedVis];
+      if (rowIndex === undefined) return;
+      setSelected({ rowIndex, colIndex: clampedCol });
+      setCellRange({
+        anchorVisPos: clampedVis,
+        anchorCol: clampedCol,
+        focusVisPos: clampedVis,
+        focusCol: clampedCol,
+      });
+      setFormulaDraft(null);
+      scrollRowPosIntoView(clampedVis, 'nearest');
+    },
+    [totalFiltered, colCount, filteredRowIndices, scrollRowPosIntoView],
+  );
+
+  const commitEdit = useCallback(
+    (moveAfter?: 'down' | 'up' | 'right' | 'left') => {
+      if (!editing) return;
+      onPatchCell(editing.rowIndex, editing.colIndex, editing.draft);
+      const currentVisPos = filteredRowIndices.indexOf(editing.rowIndex);
+      const currentCol = editing.colIndex;
+      setEditing(null);
+      setFormulaDraft(null);
+
+      if (moveAfter && currentVisPos !== -1) {
+        const nextVis =
+          moveAfter === 'down'
+            ? currentVisPos + 1
+            : moveAfter === 'up'
+              ? currentVisPos - 1
+              : currentVisPos;
+        const nextCol =
+          moveAfter === 'right'
+            ? currentCol + 1
+            : moveAfter === 'left'
+              ? currentCol - 1
+              : currentCol;
+        selectSingleCell(nextVis, nextCol);
+      }
+      focusGrid();
+    },
+    [editing, onPatchCell, filteredRowIndices, selectSingleCell, focusGrid],
+  );
+
+  const clearSelectedRange = useCallback(() => {
     if (!normalizedRange) return;
     for (let visPos = normalizedRange.minRow; visPos <= normalizedRange.maxRow; visPos++) {
-      const rowIndex = visibleRowIndices[visPos];
+      const rowIndex = filteredRowIndices[visPos];
       if (rowIndex === undefined) continue;
       for (let colIdx = normalizedRange.minCol; colIdx <= normalizedRange.maxCol; colIdx++) {
         onPatchCell(rowIndex, colIdx, '');
       }
     }
-  };
+    setFormulaDraft(null);
+  }, [normalizedRange, filteredRowIndices, onPatchCell]);
 
-  // Global mouseup handler commits range selection or Excel fill-handle drag-down.
-  useEffect(() => {
-    const handleMouseUp = () => {
-      if (isSelectingRangeRef.current) {
-        isSelectingRangeRef.current = false;
-      }
+  // Apply 4-directional Excel fill-handle values when the drag completes.
+  const applyFillPreview = useCallback(
+    (source: NonNullable<typeof normalizedRange>, preview: FillPreviewBounds) => {
+      const srcHeight = source.maxRow - source.minRow + 1;
+      const srcWidth = source.maxCol - source.minCol + 1;
 
-      if (isFillingRef.current && normalizedRange && fillPreviewEndVisPos !== null) {
-        const srcHeight = normalizedRange.maxRow - normalizedRange.minRow + 1;
-        for (let targetVis = normalizedRange.maxRow + 1; targetVis <= fillPreviewEndVisPos; targetVis++) {
-          const targetRowIdx = visibleRowIndices[targetVis];
+      if (preview.direction === 'down' || preview.direction === 'up') {
+        for (let targetVis = preview.minRow; targetVis <= preview.maxRow; targetVis++) {
+          const targetRowIdx = filteredRowIndices[targetVis];
           if (targetRowIdx === undefined) continue;
-          const offset = (targetVis - (normalizedRange.maxRow + 1)) % srcHeight;
-          const srcRowIdx = visibleRowIndices[normalizedRange.minRow + offset];
+          const rawOffset =
+            preview.direction === 'down'
+              ? (targetVis - (source.maxRow + 1)) % srcHeight
+              : (srcHeight - 1 - ((source.minRow - 1 - targetVis) % srcHeight)) % srcHeight;
+          const srcRowIdx = filteredRowIndices[source.minRow + rawOffset];
           if (srcRowIdx === undefined) continue;
-
-          for (let colIdx = normalizedRange.minCol; colIdx <= normalizedRange.maxCol; colIdx++) {
+          for (let colIdx = source.minCol; colIdx <= source.maxCol; colIdx++) {
             const srcVal = result.matrix[srcRowIdx]?.[colIdx] ?? '';
             onPatchCell(targetRowIdx, colIdx, srcVal);
           }
         }
-
-        // Extend active selection to include the newly filled cells just like Excel.
-        setCellRange({
-          anchorVisPos: normalizedRange.minRow,
-          anchorCol: normalizedRange.minCol,
-          focusVisPos: fillPreviewEndVisPos,
-          focusCol: normalizedRange.maxCol,
-        });
+      } else {
+        for (let visPos = source.minRow; visPos <= source.maxRow; visPos++) {
+          const rowIdx = filteredRowIndices[visPos];
+          if (rowIdx === undefined) continue;
+          for (let targetCol = preview.minCol; targetCol <= preview.maxCol; targetCol++) {
+            const rawOffset =
+              preview.direction === 'right'
+                ? (targetCol - (source.maxCol + 1)) % srcWidth
+                : (srcWidth - 1 - ((source.minCol - 1 - targetCol) % srcWidth)) % srcWidth;
+            const srcVal = result.matrix[rowIdx]?.[source.minCol + rawOffset] ?? '';
+            onPatchCell(rowIdx, targetCol, srcVal);
+          }
+        }
       }
 
-      isFillingRef.current = false;
-      setFillPreviewEndVisPos(null);
+      setCellRange({
+        anchorVisPos: Math.min(source.minRow, preview.minRow),
+        anchorCol: Math.min(source.minCol, preview.minCol),
+        focusVisPos: Math.max(source.maxRow, preview.maxRow),
+        focusCol: Math.max(source.maxCol, preview.maxCol),
+      });
+    },
+    [filteredRowIndices, result.matrix, onPatchCell],
+  );
+
+  // Double-clicking the Excel fill handle auto-fills down to the end of the visible viewport (or end of dataset).
+  const handleFillHandleDoubleClick = useCallback(() => {
+    if (!normalizedRange || totalFiltered === 0) return;
+    const targetEnd = Math.min(totalFiltered - 1, Math.max(virtualWindow.visibleEnd, normalizedRange.maxRow));
+    if (normalizedRange.maxRow >= targetEnd) return;
+    applyFillPreview(normalizedRange, {
+      minRow: normalizedRange.maxRow + 1,
+      maxRow: targetEnd,
+      minCol: normalizedRange.minCol,
+      maxCol: normalizedRange.maxCol,
+      direction: 'down',
+    });
+  }, [normalizedRange, totalFiltered, virtualWindow.visibleEnd, applyFillPreview]);
+
+  // Global mousemove (for column resizing + edge auto-scroll) and mouseup (commit drags).
+  useEffect(() => {
+    const handleMouseMove = (e: MouseEvent) => {
+      if (dragModeRef.current === 'resize-col' && resizeStateRef.current) {
+        const { colIdx, startX, startWidth } = resizeStateRef.current;
+        const nextWidth = Math.max(72, Math.min(640, startWidth + (e.clientX - startX)));
+        setColWidths((prev) => ({ ...prev, [colIdx]: nextWidth }));
+        return;
+      }
+
+      if (dragModeRef.current !== 'none' && tableWrapRef.current) {
+        const rect = tableWrapRef.current.getBoundingClientRect();
+        const edgeThreshold = 28;
+        const scrollStep = 22;
+        if (e.clientY > rect.bottom - edgeThreshold) {
+          tableWrapRef.current.scrollTop += scrollStep;
+        } else if (e.clientY < rect.top + edgeThreshold + 36) {
+          tableWrapRef.current.scrollTop -= scrollStep;
+        }
+        if (e.clientX > rect.right - edgeThreshold) {
+          tableWrapRef.current.scrollLeft += scrollStep;
+        } else if (e.clientX < rect.left + edgeThreshold + 52) {
+          tableWrapRef.current.scrollLeft -= scrollStep;
+        }
+      }
     };
 
+    const handleMouseUp = () => {
+      if (dragModeRef.current === 'fill' && normalizedRange && fillPreview) {
+        applyFillPreview(normalizedRange, fillPreview);
+      }
+
+      if (dragModeRef.current !== 'none') {
+        dragModeRef.current = 'none';
+        resizeStateRef.current = null;
+        setFillPreview(null);
+        setIsDraggingUI(false);
+      }
+    };
+
+    window.addEventListener('mousemove', handleMouseMove);
     window.addEventListener('mouseup', handleMouseUp);
-    return () => window.removeEventListener('mouseup', handleMouseUp);
-  }, [normalizedRange, fillPreviewEndVisPos, visibleRowIndices, result.matrix, onPatchCell]);
+    return () => {
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('mouseup', handleMouseUp);
+    };
+  }, [normalizedRange, fillPreview, applyFillPreview]);
+
+  // Copy selected range to system clipboard in Excel-compatible TSV format.
+  const copySelectionToClipboard = useCallback(async () => {
+    if (!normalizedRange) return;
+    const tsv = serializeRangeToTsv(normalizedRange, filteredRowIndices, result.matrix);
+    try {
+      await navigator.clipboard.writeText(tsv);
+    } catch {
+      const textarea = document.createElement('textarea');
+      textarea.value = tsv;
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      document.execCommand('copy');
+      document.body.removeChild(textarea);
+    }
+  }, [normalizedRange, filteredRowIndices, result.matrix]);
+
+  // Paste TSV/Excel data starting at the top-left of the active range.
+  const handleGridPaste = useCallback(
+    (e: ClipboardEvent<HTMLDivElement>) => {
+      if (editing) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+
+      const text = e.clipboardData.getData('text/plain');
+      if (!text || !normalizedRange) return;
+
+      e.preventDefault();
+      const parsed = parseClipboardTsv(text);
+      if (parsed.length === 0) return;
+
+      const isSingleValue = parsed.length === 1 && parsed[0]!.length === 1;
+      if (isSingleValue && selectedCellCount > 1) {
+        const val = parsed[0]![0] ?? '';
+        for (let visPos = normalizedRange.minRow; visPos <= normalizedRange.maxRow; visPos++) {
+          const rIdx = filteredRowIndices[visPos];
+          if (rIdx === undefined) continue;
+          for (let colIdx = normalizedRange.minCol; colIdx <= normalizedRange.maxCol; colIdx++) {
+            onPatchCell(rIdx, colIdx, val);
+          }
+        }
+        return;
+      }
+
+      const startVis = normalizedRange.minRow;
+      const startCol = normalizedRange.minCol;
+      let lastFilledVis = startVis;
+      let lastFilledCol = startCol;
+
+      for (let r = 0; r < parsed.length; r++) {
+        const targetVis = startVis + r;
+        const rIdx = filteredRowIndices[targetVis];
+        if (rIdx === undefined) break;
+        const rowValues = parsed[r]!;
+        for (let c = 0; c < rowValues.length; c++) {
+          const targetCol = startCol + c;
+          if (targetCol >= colCount) break;
+          onPatchCell(rIdx, targetCol, rowValues[c] ?? '');
+          lastFilledVis = Math.max(lastFilledVis, targetVis);
+          lastFilledCol = Math.max(lastFilledCol, targetCol);
+        }
+      }
+
+      setCellRange({
+        anchorVisPos: startVis,
+        anchorCol: startCol,
+        focusVisPos: lastFilledVis,
+        focusCol: lastFilledCol,
+      });
+      setFormulaDraft(null);
+    },
+    [editing, normalizedRange, selectedCellCount, filteredRowIndices, colCount, onPatchCell],
+  );
+
+  // Full Excel keyboard navigation, editing triggers, and shortcuts.
+  const handleGridKeyDown = useCallback(
+    (e: KeyboardEvent<HTMLDivElement>) => {
+      if (editing) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+
+      const isMod = e.ctrlKey || e.metaKey;
+
+      if (isMod && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) {
+          if (canRedo && onRedo) onRedo();
+        } else if (canUndo && onUndo) {
+          onUndo();
+        }
+        return;
+      }
+      if (isMod && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        if (canRedo && onRedo) onRedo();
+        return;
+      }
+
+      if (isMod && e.key.toLowerCase() === 'a') {
+        if (totalFiltered > 0 && colCount > 0) {
+          e.preventDefault();
+          setSelected({ rowIndex: filteredRowIndices[0]!, colIndex: 0 });
+          setCellRange({
+            anchorVisPos: 0,
+            anchorCol: 0,
+            focusVisPos: totalFiltered - 1,
+            focusCol: colCount - 1,
+          });
+        }
+        return;
+      }
+
+      if (isMod && e.key.toLowerCase() === 'c' && normalizedRange) {
+        e.preventDefault();
+        void copySelectionToClipboard();
+        return;
+      }
+      if (isMod && e.key.toLowerCase() === 'x' && normalizedRange) {
+        e.preventDefault();
+        void copySelectionToClipboard();
+        clearSelectedRange();
+        return;
+      }
+
+      if ((e.key === 'Delete' || e.key === 'Backspace') && normalizedRange) {
+        e.preventDefault();
+        clearSelectedRange();
+        return;
+      }
+
+      if (e.key === 'Escape' && cellRange) {
+        e.preventDefault();
+        setCellRange({
+          anchorVisPos: cellRange.anchorVisPos,
+          anchorCol: cellRange.anchorCol,
+          focusVisPos: cellRange.anchorVisPos,
+          focusCol: cellRange.anchorCol,
+        });
+        return;
+      }
+
+      const maxVis = totalFiltered - 1;
+      const maxCol = colCount - 1;
+      if (maxVis < 0 || maxCol < 0) return;
+
+      const cur = cellRange ?? {
+        anchorVisPos: virtualWindow.visibleStart,
+        anchorCol: 0,
+        focusVisPos: virtualWindow.visibleStart,
+        focusCol: 0,
+      };
+
+      if (
+        e.key === 'ArrowUp' ||
+        e.key === 'ArrowDown' ||
+        e.key === 'ArrowLeft' ||
+        e.key === 'ArrowRight'
+      ) {
+        e.preventDefault();
+        const baseVis = e.shiftKey ? cur.focusVisPos : cur.anchorVisPos;
+        const baseCol = e.shiftKey ? cur.focusCol : cur.anchorCol;
+
+        let nextVis = baseVis;
+        let nextCol = baseCol;
+
+        if (e.key === 'ArrowUp') nextVis = isMod ? 0 : Math.max(0, baseVis - 1);
+        if (e.key === 'ArrowDown') nextVis = isMod ? maxVis : Math.min(maxVis, baseVis + 1);
+        if (e.key === 'ArrowLeft') nextCol = isMod ? 0 : Math.max(0, baseCol - 1);
+        if (e.key === 'ArrowRight') nextCol = isMod ? maxCol : Math.min(maxCol, baseCol + 1);
+
+        if (e.shiftKey) {
+          setCellRange({
+            anchorVisPos: cur.anchorVisPos,
+            anchorCol: cur.anchorCol,
+            focusVisPos: nextVis,
+            focusCol: nextCol,
+          });
+          scrollRowPosIntoView(nextVis, 'nearest');
+        } else {
+          selectSingleCell(nextVis, nextCol);
+        }
+        return;
+      }
+
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        const nextCol = e.shiftKey
+          ? Math.max(0, cur.anchorCol - 1)
+          : Math.min(maxCol, cur.anchorCol + 1);
+        selectSingleCell(cur.anchorVisPos, nextCol);
+        return;
+      }
+
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const nextVis = e.shiftKey
+          ? Math.max(0, cur.anchorVisPos - 1)
+          : Math.min(maxVis, cur.anchorVisPos + 1);
+        selectSingleCell(nextVis, cur.anchorCol);
+        return;
+      }
+
+      if (e.key === 'F2') {
+        const anchorRowIdx = filteredRowIndices[cur.anchorVisPos];
+        if (anchorRowIdx !== undefined) {
+          e.preventDefault();
+          const currentVal = result.matrix[anchorRowIdx]?.[cur.anchorCol] ?? '';
+          setEditing({ rowIndex: anchorRowIdx, colIndex: cur.anchorCol, draft: currentVal });
+        }
+        return;
+      }
+
+      if (!isMod && !e.altKey && e.key.length === 1 && cellRange) {
+        const anchorRowIdx = filteredRowIndices[cellRange.anchorVisPos];
+        if (anchorRowIdx !== undefined) {
+          e.preventDefault();
+          setEditing({
+            rowIndex: anchorRowIdx,
+            colIndex: cellRange.anchorCol,
+            draft: e.key,
+          });
+        }
+      }
+    },
+    [
+      editing,
+      canUndo,
+      canRedo,
+      onUndo,
+      onRedo,
+      totalFiltered,
+      colCount,
+      filteredRowIndices,
+      normalizedRange,
+      copySelectionToClipboard,
+      clearSelectedRange,
+      cellRange,
+      virtualWindow.visibleStart,
+      scrollRowPosIntoView,
+      selectSingleCell,
+      result.matrix,
+    ],
+  );
+
+  // Header & row selection helpers
+  const selectAllFilteredCells = () => {
+    if (totalFiltered === 0 || colCount === 0) return;
+    setSelected({ rowIndex: filteredRowIndices[0]!, colIndex: 0 });
+    setCellRange({
+      anchorVisPos: 0,
+      anchorCol: 0,
+      focusVisPos: totalFiltered - 1,
+      focusCol: colCount - 1,
+    });
+    setFormulaDraft(null);
+    focusGrid();
+  };
+
+  const handleRowHeaderMouseDown = (visPos: number, rowIndex: number, shiftKey: boolean) => {
+    if (colCount === 0) return;
+    setSelected({ rowIndex, colIndex: 0 });
+    setFormulaDraft(null);
+    focusGrid();
+
+    if (shiftKey && lastRowHeaderAnchorRef.current !== null) {
+      setCellRange({
+        anchorVisPos: lastRowHeaderAnchorRef.current,
+        anchorCol: 0,
+        focusVisPos: visPos,
+        focusCol: colCount - 1,
+      });
+    } else {
+      lastRowHeaderAnchorRef.current = visPos;
+      dragModeRef.current = 'row';
+      setIsDraggingUI(true);
+      setCellRange({
+        anchorVisPos: visPos,
+        anchorCol: 0,
+        focusVisPos: visPos,
+        focusCol: colCount - 1,
+      });
+    }
+  };
+
+  const handleColHeaderMouseDown = (colIdx: number, shiftKey: boolean) => {
+    if (totalFiltered === 0) return;
+    setSelected({ rowIndex: filteredRowIndices[0]!, colIndex: colIdx });
+    setFormulaDraft(null);
+    focusGrid();
+
+    if (shiftKey && lastColHeaderAnchorRef.current !== null) {
+      setCellRange({
+        anchorVisPos: 0,
+        anchorCol: lastColHeaderAnchorRef.current,
+        focusVisPos: totalFiltered - 1,
+        focusCol: colIdx,
+      });
+    } else {
+      lastColHeaderAnchorRef.current = colIdx;
+      dragModeRef.current = 'col';
+      setIsDraggingUI(true);
+      setCellRange({
+        anchorVisPos: 0,
+        anchorCol: colIdx,
+        focusVisPos: totalFiltered - 1,
+        focusCol: colIdx,
+      });
+    }
+  };
 
   const toggleRowSelection = (rowIndex: number, visPos: number, shiftKey: boolean) => {
     setSelectedRows((prev) => {
@@ -221,7 +765,7 @@ export function SheetGrid<TColumns extends ColumnRecord>({
         const start = Math.min(lastCheckedVisPosRef.current, visPos);
         const end = Math.max(lastCheckedVisPosRef.current, visPos);
         for (let i = start; i <= end; i++) {
-          const rIdx = visibleRowIndices[i];
+          const rIdx = filteredRowIndices[i];
           if (rIdx !== undefined) next.add(rIdx);
         }
       } else if (next.has(rowIndex)) {
@@ -234,27 +778,30 @@ export function SheetGrid<TColumns extends ColumnRecord>({
     lastCheckedVisPosRef.current = visPos;
   };
 
-  const allVisibleSelected =
-    visibleRowIndices.length > 0 && visibleRowIndices.every((rIdx) => selectedRows.has(rIdx));
+  const allFilteredChecked =
+    totalFiltered > 0 && selectedRows.size >= totalFiltered;
 
-  const toggleAllVisibleRows = () => {
+  const toggleAllFilteredRows = () => {
     setSelectedRows((prev) => {
+      if (allFilteredChecked) return new Set();
       const next = new Set(prev);
-      if (allVisibleSelected) {
-        for (const rIdx of visibleRowIndices) next.delete(rIdx);
-      } else {
-        for (const rIdx of visibleRowIndices) next.add(rIdx);
+      for (let i = 0; i < filteredRowIndices.length; i++) {
+        next.add(filteredRowIndices[i]!);
       }
       return next;
     });
   };
 
+  const rowsPendingDelete =
+    selectedRows.size > 0 ? Array.from(selectedRows) : rangeSelectedFullRowIndices;
+
   const handleDeleteSelectedRows = () => {
-    if (!onDeleteRows || selectedRows.size === 0) return;
-    onDeleteRows(Array.from(selectedRows));
+    if (!onDeleteRows || rowsPendingDelete.length === 0) return;
+    onDeleteRows(rowsPendingDelete);
     setSelectedRows(new Set());
     setCellRange(null);
     setSelected(null);
+    setFormulaDraft(null);
   };
 
   const handleJumpNextError = () => {
@@ -265,17 +812,30 @@ export function SheetGrid<TColumns extends ColumnRecord>({
     const rowErrs = result.errors.get(targetRowIdx);
     const firstErrCol = rowErrs ? Number(Object.keys(rowErrs)[0] ?? 0) : 0;
 
-    // Locate the target row in the active filtered list and jump directly to its page.
     const pos = filteredRowIndices.indexOf(targetRowIdx);
     if (pos !== -1) {
-      setPage(Math.floor(pos / pageSize) + 1);
+      setSelected({ rowIndex: targetRowIdx, colIndex: firstErrCol });
+      setCellRange({
+        anchorVisPos: pos,
+        anchorCol: firstErrCol,
+        focusVisPos: pos,
+        focusCol: firstErrCol,
+      });
+      scrollRowPosIntoView(pos, 'center');
+      focusGrid();
     } else {
       setFilterMode('errors');
       setSearchQuery('');
-      const errPos = invalidRows.indexOf(targetRowIdx);
-      setPage(Math.floor(Math.max(0, errPos) / pageSize) + 1);
+      const errPos = Math.max(0, invalidRows.indexOf(targetRowIdx));
+      setSelected({ rowIndex: targetRowIdx, colIndex: firstErrCol });
+      setCellRange({
+        anchorVisPos: errPos,
+        anchorCol: firstErrCol,
+        focusVisPos: errPos,
+        focusCol: firstErrCol,
+      });
+      window.requestAnimationFrame(() => scrollRowPosIntoView(errPos, 'center'));
     }
-    setSelected({ rowIndex: targetRowIdx, colIndex: firstErrCol });
   };
 
   const handleReplaceAll = () => {
@@ -294,14 +854,45 @@ export function SheetGrid<TColumns extends ColumnRecord>({
     }
   };
 
-  const headers = result.headers.rawHeaders;
-  const pageSizeOptions = [25, 50, 100, 250].map((size) => ({
-    value: String(size),
-    label: `${size} / page`,
-  }));
+  // Active cell details for the Excel Formula / Name Box bar.
+  const activeAnchorRowIdx =
+    cellRange !== null ? filteredRowIndices[cellRange.anchorVisPos] : selected?.rowIndex;
+  const activeAnchorColIdx =
+    cellRange !== null ? cellRange.anchorCol : selected?.colIndex;
+  const activeCellValue =
+    activeAnchorRowIdx !== undefined && activeAnchorColIdx !== undefined
+      ? (result.matrix[activeAnchorRowIdx]?.[activeAnchorColIdx] ?? '')
+      : '';
+  const activeCellError =
+    activeAnchorRowIdx !== undefined && activeAnchorColIdx !== undefined
+      ? result.errors.get(activeAnchorRowIdx)?.[activeAnchorColIdx]
+      : undefined;
+
+  const isAllSelected =
+    normalizedRange !== null &&
+    totalFiltered > 0 &&
+    colCount > 0 &&
+    normalizedRange.minRow === 0 &&
+    normalizedRange.maxRow === totalFiltered - 1 &&
+    normalizedRange.minCol === 0 &&
+    normalizedRange.maxCol === colCount - 1;
+
+  const totalColSpan = headers.length + (onDeleteRows ? 2 : 1);
+
+  // Slice ONLY the virtual window (~35 DOM rows) from `filteredRowIndices`.
+  const renderedPositions = useMemo(() => {
+    const items: Array<{ visPos: number; rowIndex: number }> = [];
+    for (let p = virtualWindow.startIndex; p < virtualWindow.endIndex; p++) {
+      const rIdx = filteredRowIndices[p];
+      if (rIdx !== undefined) {
+        items.push({ visPos: p, rowIndex: rIdx });
+      }
+    }
+    return items;
+  }, [virtualWindow.startIndex, virtualWindow.endIndex, filteredRowIndices]);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
       <div {...slotProps('toolbar', 'sg-toolbar', styling)}>
         <div {...slotProps('filterGroup', 'sg-filter-group', styling)}>
           <button
@@ -315,10 +906,7 @@ export function SheetGrid<TColumns extends ColumnRecord>({
                 filterMode === 'all' && classNames?.filterButtonActive,
               ),
             )}
-            onClick={() => {
-              setFilterMode('all');
-              setPage(1);
-            }}
+            onClick={() => setFilterMode('all')}
           >
             All Rows ({numberFmt.format(result.totalRows)})
           </button>
@@ -333,10 +921,7 @@ export function SheetGrid<TColumns extends ColumnRecord>({
                 filterMode === 'errors' && classNames?.filterButtonActive,
               ),
             )}
-            onClick={() => {
-              setFilterMode('errors');
-              setPage(1);
-            }}
+            onClick={() => setFilterMode('errors')}
           >
             Errors Only ({numberFmt.format(result.invalidRowCount)})
           </button>
@@ -348,19 +933,16 @@ export function SheetGrid<TColumns extends ColumnRecord>({
             placeholder="Search rows..."
             value={searchQuery}
             {...slotProps('searchInput', 'sg-input', styling)}
-            onChange={(e) => {
-              setSearchQuery(e.target.value);
-              setPage(1);
-            }}
+            onChange={(e) => setSearchQuery(e.target.value)}
           />
 
-          {onDeleteRows && selectedRows.size > 0 && (
+          {onDeleteRows && rowsPendingDelete.length > 0 && (
             <button
               type="button"
               {...slotProps('dangerButton', 'sg-btn sg-btn-danger sg-btn-sm', styling)}
               onClick={handleDeleteSelectedRows}
             >
-              Delete Rows ({numberFmt.format(selectedRows.size)})
+              Delete Rows ({numberFmt.format(rowsPendingDelete.length)})
             </button>
           )}
 
@@ -371,7 +953,7 @@ export function SheetGrid<TColumns extends ColumnRecord>({
               onClick={clearSelectedRange}
               title="Clear values in selected cells (Delete)"
             >
-              Clear ({numberFmt.format(selectedCellCount)} cells)
+              Clear ({numberFmt.format(selectedCellCount)})
             </button>
           )}
 
@@ -415,6 +997,7 @@ export function SheetGrid<TColumns extends ColumnRecord>({
               disabled={!canUndo}
               {...slotProps('secondaryButton', 'sg-btn sg-btn-secondary', styling)}
               onClick={onUndo}
+              title="Undo (Ctrl+Z)"
             >
               Undo
             </button>
@@ -426,6 +1009,7 @@ export function SheetGrid<TColumns extends ColumnRecord>({
               disabled={!canRedo}
               {...slotProps('secondaryButton', 'sg-btn sg-btn-secondary', styling)}
               onClick={onRedo}
+              title="Redo (Ctrl+Y)"
             >
               Redo
             </button>
@@ -468,349 +1052,611 @@ export function SheetGrid<TColumns extends ColumnRecord>({
         </div>
       )}
 
-      <div
-        {...slotProps('tableWrap', 'sg-table-wrap', styling)}
-        tabIndex={0}
-        onKeyDown={(e) => {
-          if (editing) return;
-          if ((e.key === 'Delete' || e.key === 'Backspace') && normalizedRange) {
-            e.preventDefault();
-            clearSelectedRange();
-          }
-        }}
-      >
-        <table {...slotProps('table', 'sg-table', styling)}>
-          <thead {...slotProps('thead', 'sg-thead', styling)}>
-            <tr>
-              {onDeleteRows && (
-                <th className={!unstyled ? 'sg-th sg-checkbox-col' : undefined}>
-                  <input
-                    type="checkbox"
-                    aria-label="Select all rows on page"
-                    className={!unstyled ? 'sg-checkbox' : undefined}
-                    checked={allVisibleSelected}
-                    onChange={toggleAllVisibleRows}
-                  />
-                </th>
-              )}
-              <th {...slotProps('th', 'sg-th', styling)}>#</th>
-              {headers.map((rawHeader, colIdx) => {
-                const colKey = result.headers.indexToColumnKey.get(colIdx);
-                const colDef = colKey ? result.schema.columns[colKey] : undefined;
-                const display = colDef?.config.label ?? (rawHeader || `Col ${colIdx + 1}`);
-                return (
-                  <th key={colIdx} {...slotProps('th', 'sg-th', styling)}>
-                    {display}
-                    {colDef?.config.required ? ' *' : ''}
-                  </th>
-                );
-              })}
-            </tr>
-          </thead>
+      {/* Excel Workbook Shell: Formula Bar + Virtualized Grid + Bottom Sheet Tab / Status Bar */}
+      <div className={!unstyled ? 'sg-excel-shell' : undefined}>
+        <div className={!unstyled ? 'sg-formula-bar' : undefined}>
+          <div
+            className={!unstyled ? 'sg-name-box' : undefined}
+            title={
+              normalizedRange
+                ? `${normalizedRange.maxRow - normalizedRange.minRow + 1}R × ${normalizedRange.maxCol - normalizedRange.minCol + 1}C`
+                : 'Active cell reference'
+            }
+          >
+            {rangeRefLabel}
+          </div>
+          <span className={!unstyled ? 'sg-fx-label' : undefined} aria-hidden="true">
+            fx
+          </span>
+          <input
+            type="text"
+            aria-label="Active cell value"
+            placeholder={
+              activeAnchorRowIdx !== undefined
+                ? 'Edit cell value...'
+                : 'Click or drag any cell, row number, or column header...'
+            }
+            disabled={activeAnchorRowIdx === undefined || activeAnchorColIdx === undefined}
+            value={formulaDraft ?? activeCellValue}
+            className={!unstyled ? 'sg-formula-input' : undefined}
+            onChange={(e) => setFormulaDraft(e.target.value)}
+            onBlur={() => {
+              if (
+                formulaDraft !== null &&
+                activeAnchorRowIdx !== undefined &&
+                activeAnchorColIdx !== undefined
+              ) {
+                onPatchCell(activeAnchorRowIdx, activeAnchorColIdx, formulaDraft);
+                setFormulaDraft(null);
+              }
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                if (
+                  formulaDraft !== null &&
+                  activeAnchorRowIdx !== undefined &&
+                  activeAnchorColIdx !== undefined
+                ) {
+                  onPatchCell(activeAnchorRowIdx, activeAnchorColIdx, formulaDraft);
+                  setFormulaDraft(null);
+                }
+                focusGrid();
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                setFormulaDraft(null);
+                focusGrid();
+              }
+            }}
+          />
+          {activeCellError && (
+            <span
+              className={!unstyled ? 'sg-formula-error-pill' : undefined}
+              title={`[${activeCellError.code}] ${activeCellError.message}`}
+            >
+              {activeCellError.message}
+            </span>
+          )}
+        </div>
 
-          <tbody>
-            {visibleRowIndices.length === 0 ? (
+        <div
+          ref={tableWrapRef}
+          {...slotProps(
+            'tableWrap',
+            'sg-table-wrap',
+            styling,
+            cx(isDraggingUI && !unstyled && 'sg-table-wrap-dragging'),
+          )}
+          style={{
+            ...styles?.tableWrap,
+            maxHeight: height,
+          }}
+          tabIndex={0}
+          onScroll={handleContainerScroll}
+          onKeyDown={handleGridKeyDown}
+          onPaste={handleGridPaste}
+        >
+          <table
+            {...slotProps(
+              'table',
+              'sg-table',
+              styling,
+              cx(!editing && !unstyled && 'sg-table-no-select'),
+            )}
+          >
+            <thead {...slotProps('thead', 'sg-thead', styling)}>
               <tr>
-                <td
-                  colSpan={headers.length + (onDeleteRows ? 2 : 1)}
-                  style={{ padding: 24, textAlign: 'center', opacity: 0.7 }}
+                {onDeleteRows && (
+                  <th className={!unstyled ? 'sg-th sg-checkbox-col sg-sticky-left-0' : undefined}>
+                    <input
+                      type="checkbox"
+                      aria-label="Select all rows"
+                      className={!unstyled ? 'sg-checkbox' : undefined}
+                      checked={allFilteredChecked}
+                      onChange={toggleAllFilteredRows}
+                    />
+                  </th>
+                )}
+                <th
+                  {...slotProps(
+                    'th',
+                    'sg-th',
+                    styling,
+                    cx(
+                      !unstyled && 'sg-corner-cell',
+                      onDeleteRows
+                        ? !unstyled && 'sg-sticky-left-checkbox'
+                        : !unstyled && 'sg-sticky-left-0',
+                      isAllSelected && !unstyled && 'sg-corner-cell-active',
+                    ),
+                  )}
+                  title="Select all cells (Ctrl+A)"
+                  onMouseDown={(e) => {
+                    if (e.button !== 0) return;
+                    e.preventDefault();
+                    selectAllFilteredCells();
+                  }}
                 >
-                  {filterMode === 'errors'
-                    ? 'No validation errors found.'
-                    : 'No rows match your filter.'}
-                </td>
-              </tr>
-            ) : (
-              visibleRowIndices.map((rowIndex, visPos) => {
-                const row = result.matrix[rowIndex] ?? [];
-                const rowErrors = result.errors.get(rowIndex);
-                const isRowChecked = selectedRows.has(rowIndex);
+                  <span className={!unstyled ? 'sg-corner-triangle' : undefined} aria-hidden="true" />
+                </th>
 
-                return (
-                  <tr
-                    key={rowIndex}
-                    {...slotProps(
-                      'tr',
-                      'sg-tr',
-                      styling,
-                      cx(isRowChecked && !unstyled && 'sg-tr-selected'),
-                    )}
-                  >
-                    {onDeleteRows && (
-                      <td className={!unstyled ? 'sg-td sg-checkbox-col' : undefined}>
-                        <input
-                          type="checkbox"
-                          aria-label={`Select row ${rowIndex + 2}`}
-                          className={!unstyled ? 'sg-checkbox' : undefined}
-                          checked={isRowChecked}
-                          onChange={() => undefined}
-                          onClick={(e) => {
+                {headers.map((rawHeader, colIdx) => {
+                  const colKey = result.headers.indexToColumnKey.get(colIdx);
+                  const colDef = colKey ? result.schema.columns[colKey] : undefined;
+                  const display = colDef?.config.label ?? (rawHeader || `Col ${colIdx + 1}`);
+                  const colLetter = colIndexToLetter(colIdx);
+                  const isColInRange =
+                    normalizedRange !== null &&
+                    colIdx >= normalizedRange.minCol &&
+                    colIdx <= normalizedRange.maxCol;
+                  const isFullColSelected =
+                    isColInRange &&
+                    normalizedRange !== null &&
+                    totalFiltered > 0 &&
+                    normalizedRange.minRow === 0 &&
+                    normalizedRange.maxRow === totalFiltered - 1;
+                  const customWidth = colWidths[colIdx];
+
+                  return (
+                    <th
+                      key={colIdx}
+                      {...slotProps(
+                        'th',
+                        'sg-th',
+                        styling,
+                        cx(
+                          !unstyled && 'sg-th-selectable',
+                          isColInRange && !unstyled && 'sg-th-active',
+                          isFullColSelected && !unstyled && 'sg-th-full-selected',
+                        ),
+                      )}
+                      style={{
+                        ...styles?.th,
+                        ...(customWidth !== undefined
+                          ? { width: customWidth, minWidth: customWidth, maxWidth: customWidth }
+                          : undefined),
+                      }}
+                      title={`Column ${colLetter}: ${display} (click or drag to select column)`}
+                      onMouseDown={(e) => {
+                        if (e.button !== 0) return;
+                        e.preventDefault();
+                        handleColHeaderMouseDown(colIdx, e.shiftKey);
+                      }}
+                      onMouseEnter={() => {
+                        if (dragModeRef.current === 'col') {
+                          setCellRange((prev) =>
+                            prev ? { ...prev, focusCol: colIdx } : prev,
+                          );
+                        } else if (dragModeRef.current === 'cell') {
+                          setCellRange((prev) =>
+                            prev
+                              ? { ...prev, focusVisPos: virtualWindow.visibleStart, focusCol: colIdx }
+                              : prev,
+                          );
+                        }
+                      }}
+                    >
+                      <div className={!unstyled ? 'sg-th-inner' : undefined}>
+                        <span className={!unstyled ? 'sg-col-letter' : undefined}>{colLetter}</span>
+                        <span className={!unstyled ? 'sg-col-title' : undefined}>
+                          {display}
+                          {colDef?.config.required ? ' *' : ''}
+                        </span>
+                      </div>
+                      {!unstyled && (
+                        <span
+                          className="sg-col-resizer"
+                          title="Drag to resize column (double-click to reset)"
+                          onMouseDown={(e) => {
                             e.stopPropagation();
-                            toggleRowSelection(rowIndex, visPos, e.shiftKey);
+                            e.preventDefault();
+                            const thEl = e.currentTarget.parentElement;
+                            const startWidth = thEl ? thEl.getBoundingClientRect().width : 140;
+                            dragModeRef.current = 'resize-col';
+                            resizeStateRef.current = {
+                              colIdx,
+                              startX: e.clientX,
+                              startWidth,
+                            };
+                            setIsDraggingUI(true);
+                          }}
+                          onDoubleClick={(e) => {
+                            e.stopPropagation();
+                            setColWidths((prev) => {
+                              const next = { ...prev };
+                              delete next[colIdx];
+                              return next;
+                            });
                           }}
                         />
-                      </td>
-                    )}
-                    <td
-                      className={!unstyled ? 'sg-td sg-td-rownum' : undefined}
-                      title={`Excel row ${rowIndex + 2}`}
-                    >
-                      {rowIndex + 2}
-                    </td>
+                      )}
+                    </th>
+                  );
+                })}
+              </tr>
+            </thead>
 
-                    {headers.map((_, colIdx) => {
-                      const cellErr = rowErrors?.[colIdx];
-                      const isSelected =
-                        selected?.rowIndex === rowIndex && selected?.colIndex === colIdx;
-                      const isInRange =
-                        normalizedRange !== null &&
-                        visPos >= normalizedRange.minRow &&
-                        visPos <= normalizedRange.maxRow &&
-                        colIdx >= normalizedRange.minCol &&
-                        colIdx <= normalizedRange.maxCol;
-                      const isFillPreview =
-                        normalizedRange !== null &&
-                        fillPreviewEndVisPos !== null &&
-                        visPos > normalizedRange.maxRow &&
-                        visPos <= fillPreviewEndVisPos &&
-                        colIdx >= normalizedRange.minCol &&
-                        colIdx <= normalizedRange.maxCol;
-                      const isFillHandleCorner =
-                        normalizedRange !== null &&
-                        visPos === normalizedRange.maxRow &&
-                        colIdx === normalizedRange.maxCol;
-                      const isEditing =
-                        editing?.rowIndex === rowIndex && editing?.colIndex === colIdx;
-                      const value = row[colIdx] ?? '';
-                      const colKey = result.headers.indexToColumnKey.get(colIdx);
-                      const colMeta = colKey ? result.schema.columns[colKey]?.config : undefined;
-                      const enumValues =
-                        colMeta?.kind === 'enum' && colMeta.values ? colMeta.values : undefined;
+            <tbody>
+              {totalFiltered === 0 ? (
+                <tr>
+                  <td
+                    colSpan={totalColSpan}
+                    style={{ padding: 28, textAlign: 'center', opacity: 0.7 }}
+                  >
+                    {filterMode === 'errors'
+                      ? 'No validation errors found.'
+                      : 'No rows match your filter.'}
+                  </td>
+                </tr>
+              ) : (
+                <>
+                  {virtualWindow.topSpacerHeight > 0 && (
+                    <tr aria-hidden="true" className={!unstyled ? 'sg-spacer-row' : undefined}>
+                      <td
+                        colSpan={totalColSpan}
+                        style={{ height: virtualWindow.topSpacerHeight, padding: 0, border: 0 }}
+                      />
+                    </tr>
+                  )}
 
-                      return (
+                  {renderedPositions.map(({ visPos, rowIndex }) => {
+                    const row = result.matrix[rowIndex] ?? [];
+                    const rowErrors = result.errors.get(rowIndex);
+                    const isRowChecked = selectedRows.has(rowIndex);
+                    const isRowInRange =
+                      normalizedRange !== null &&
+                      visPos >= normalizedRange.minRow &&
+                      visPos <= normalizedRange.maxRow;
+                    const isFullRowSelected =
+                      isRowInRange &&
+                      normalizedRange !== null &&
+                      colCount > 0 &&
+                      normalizedRange.minCol === 0 &&
+                      normalizedRange.maxCol === colCount - 1;
+
+                    return (
+                      <tr
+                        key={rowIndex}
+                        {...slotProps(
+                          'tr',
+                          'sg-tr',
+                          styling,
+                          cx(isRowChecked && !unstyled && 'sg-tr-selected'),
+                        )}
+                        style={{ ...styles?.tr, height: rowHeight }}
+                      >
+                        {onDeleteRows && (
+                          <td className={!unstyled ? 'sg-td sg-checkbox-col sg-sticky-left-0' : undefined}>
+                            <input
+                              type="checkbox"
+                              aria-label={`Select row ${rowIndex + 2}`}
+                              className={!unstyled ? 'sg-checkbox' : undefined}
+                              checked={isRowChecked}
+                              onChange={() => undefined}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                toggleRowSelection(rowIndex, visPos, e.shiftKey);
+                              }}
+                            />
+                          </td>
+                        )}
                         <td
-                          key={colIdx}
-                          {...slotProps(
-                            'td',
-                            'sg-td',
-                            styling,
-                            cx(
-                              cellErr && !unstyled && 'sg-cell-error',
-                              cellErr && classNames?.errorCell,
-                              isInRange && !isSelected && !unstyled && 'sg-cell-in-range',
-                              isFillPreview && !unstyled && 'sg-cell-fill-preview',
-                              isSelected && !isEditing && !unstyled && 'sg-cell-selected',
-                            ),
-                          )}
-                          data-invalid={cellErr ? 'true' : 'false'}
-                          title={cellErr ? `[${cellErr.code}] ${cellErr.message}` : value}
+                          className={
+                            !unstyled
+                              ? cx(
+                                  'sg-td sg-td-rownum',
+                                  onDeleteRows ? 'sg-sticky-left-checkbox' : 'sg-sticky-left-0',
+                                  isRowInRange && 'sg-rownum-active',
+                                  isFullRowSelected && 'sg-rownum-full-selected',
+                                )
+                              : undefined
+                          }
+                          title={`Excel row ${rowIndex + 2} (click or drag to select row)`}
                           onMouseDown={(e) => {
-                            if (e.button !== 0 || isEditing) return;
-                            setSelected({ rowIndex, colIndex: colIdx });
-                            if (e.shiftKey && cellRange) {
-                              setCellRange({
-                                ...cellRange,
-                                focusVisPos: visPos,
-                                focusCol: colIdx,
-                              });
-                            } else {
-                              isSelectingRangeRef.current = true;
-                              setCellRange({
-                                anchorVisPos: visPos,
-                                anchorCol: colIdx,
-                                focusVisPos: visPos,
-                                focusCol: colIdx,
-                              });
-                            }
+                            if (e.button !== 0) return;
+                            e.preventDefault();
+                            handleRowHeaderMouseDown(visPos, rowIndex, e.shiftKey);
                           }}
                           onMouseEnter={() => {
-                            if (isSelectingRangeRef.current) {
+                            if (dragModeRef.current === 'row') {
                               setCellRange((prev) =>
-                                prev
-                                  ? { ...prev, focusVisPos: visPos, focusCol: colIdx }
-                                  : prev,
+                                prev ? { ...prev, focusVisPos: visPos } : prev,
                               );
-                            } else if (isFillingRef.current && normalizedRange) {
-                              setFillPreviewEndVisPos(
-                                visPos > normalizedRange.maxRow ? visPos : null,
+                            } else if (dragModeRef.current === 'cell') {
+                              setCellRange((prev) =>
+                                prev ? { ...prev, focusVisPos: visPos, focusCol: 0 } : prev,
                               );
-                            }
-                          }}
-                          onDoubleClick={() => {
-                            if (!isEditing) {
-                              setEditing({ rowIndex, colIndex: colIdx, draft: value });
                             }
                           }}
                         >
-                          {isEditing ? (
-                            enumValues ? (
-                              <SheetSelect
-                                compact
-                                value={editing.draft}
-                                options={enumValues.map((v) => ({ value: v, label: v }))}
-                                placeholder="Select value..."
-                                searchable={enumValues.length > 6}
-                                unstyled={unstyled}
-                                onChange={(nextVal) => {
-                                  onPatchCell(rowIndex, colIdx, nextVal);
-                                  setEditing(null);
-                                }}
-                              />
-                            ) : (
-                              <input
-                                autoFocus
-                                value={editing.draft}
-                                {...slotProps('cellInput', 'sg-cell-input', styling)}
-                                onChange={(e) =>
-                                  setEditing({ ...editing, draft: e.target.value })
-                                }
-                                onBlur={commitEdit}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') {
-                                    e.preventDefault();
-                                    commitEdit();
-                                  } else if (e.key === 'Escape') {
-                                    e.preventDefault();
-                                    setEditing(null);
-                                  }
-                                }}
-                              />
-                            )
-                          ) : (
-                            <>
-                              {value}
-                              {isFillHandleCorner && !unstyled && (
-                                <span
-                                  className="sg-fill-handle"
-                                  title="Drag down to fill cells"
-                                  onMouseDown={(e) => {
-                                    e.stopPropagation();
-                                    e.preventDefault();
-                                    isFillingRef.current = true;
-                                  }}
-                                />
-                              )}
-                            </>
-                          )}
+                          {rowIndex + 2}
                         </td>
-                      );
-                    })}
-                  </tr>
-                );
-              })
+
+                        {headers.map((_, colIdx) => {
+                          const cellErr = rowErrors?.[colIdx];
+                          const isAnchorCell =
+                            cellRange !== null
+                              ? cellRange.anchorVisPos === visPos && cellRange.anchorCol === colIdx
+                              : selected?.rowIndex === rowIndex && selected?.colIndex === colIdx;
+                          const isInRange =
+                            normalizedRange !== null &&
+                            visPos >= normalizedRange.minRow &&
+                            visPos <= normalizedRange.maxRow &&
+                            colIdx >= normalizedRange.minCol &&
+                            colIdx <= normalizedRange.maxCol;
+
+                          const isRangeTop = isInRange && visPos === normalizedRange.minRow;
+                          const isRangeBottom = isInRange && visPos === normalizedRange.maxRow;
+                          const isRangeLeft = isInRange && colIdx === normalizedRange.minCol;
+                          const isRangeRight = isInRange && colIdx === normalizedRange.maxCol;
+
+                          const isFillPreviewCell =
+                            fillPreview !== null &&
+                            visPos >= fillPreview.minRow &&
+                            visPos <= fillPreview.maxRow &&
+                            colIdx >= fillPreview.minCol &&
+                            colIdx <= fillPreview.maxCol;
+
+                          const isFillHandleCorner =
+                            normalizedRange !== null &&
+                            visPos === normalizedRange.maxRow &&
+                            colIdx === normalizedRange.maxCol;
+
+                          const isEditingCell =
+                            editing?.rowIndex === rowIndex && editing?.colIndex === colIdx;
+                          const value = row[colIdx] ?? '';
+                          const colKey = result.headers.indexToColumnKey.get(colIdx);
+                          const colMeta = colKey ? result.schema.columns[colKey]?.config : undefined;
+                          const enumValues =
+                            colMeta?.kind === 'enum' && colMeta.values ? colMeta.values : undefined;
+                          const customWidth = colWidths[colIdx];
+
+                          return (
+                            <td
+                              key={colIdx}
+                              {...slotProps(
+                                'td',
+                                'sg-td',
+                                styling,
+                                cx(
+                                  !unstyled && 'sg-td-cell',
+                                  cellErr && !unstyled && 'sg-cell-error',
+                                  cellErr && classNames?.errorCell,
+                                  isInRange && !isAnchorCell && !unstyled && 'sg-cell-in-range',
+                                  isAnchorCell && !isEditingCell && !unstyled && 'sg-cell-anchor',
+                                  isRangeTop && !unstyled && 'sg-range-top',
+                                  isRangeBottom && !unstyled && 'sg-range-bottom',
+                                  isRangeLeft && !unstyled && 'sg-range-left',
+                                  isRangeRight && !unstyled && 'sg-range-right',
+                                  isFillPreviewCell && !unstyled && 'sg-cell-fill-preview',
+                                ),
+                              )}
+                              style={{
+                                ...styles?.td,
+                                ...(customWidth !== undefined
+                                  ? { width: customWidth, minWidth: customWidth, maxWidth: customWidth }
+                                  : undefined),
+                              }}
+                              data-invalid={cellErr ? 'true' : 'false'}
+                              title={cellErr ? `[${cellErr.code}] ${cellErr.message}` : value}
+                              onMouseDown={(e) => {
+                                if (e.button !== 0 || isEditingCell) return;
+                                e.preventDefault();
+                                if (editing) {
+                                  commitEdit();
+                                }
+                                setSelected({ rowIndex, colIndex: colIdx });
+                                setFormulaDraft(null);
+                                focusGrid();
+
+                                if (e.shiftKey && cellRange) {
+                                  setCellRange({
+                                    ...cellRange,
+                                    focusVisPos: visPos,
+                                    focusCol: colIdx,
+                                  });
+                                } else {
+                                  dragModeRef.current = 'cell';
+                                  setIsDraggingUI(true);
+                                  setCellRange({
+                                    anchorVisPos: visPos,
+                                    anchorCol: colIdx,
+                                    focusVisPos: visPos,
+                                    focusCol: colIdx,
+                                  });
+                                }
+                              }}
+                              onMouseEnter={() => {
+                                if (dragModeRef.current === 'cell') {
+                                  setCellRange((prev) =>
+                                    prev
+                                      ? { ...prev, focusVisPos: visPos, focusCol: colIdx }
+                                      : prev,
+                                  );
+                                } else if (dragModeRef.current === 'row') {
+                                  setCellRange((prev) =>
+                                    prev ? { ...prev, focusVisPos: visPos } : prev,
+                                  );
+                                } else if (dragModeRef.current === 'col') {
+                                  setCellRange((prev) =>
+                                    prev ? { ...prev, focusCol: colIdx } : prev,
+                                  );
+                                } else if (dragModeRef.current === 'fill' && normalizedRange) {
+                                  setFillPreview(computeFillPreview(normalizedRange, visPos, colIdx));
+                                }
+                              }}
+                              onDoubleClick={() => {
+                                if (!isEditingCell) {
+                                  setEditing({ rowIndex, colIndex: colIdx, draft: value });
+                                }
+                              }}
+                            >
+                              {isEditingCell ? (
+                                enumValues ? (
+                                  <SheetSelect
+                                    compact
+                                    value={editing.draft}
+                                    options={enumValues.map((v) => ({ value: v, label: v }))}
+                                    placeholder="Select value..."
+                                    searchable={enumValues.length > 6}
+                                    unstyled={unstyled}
+                                    onChange={(nextVal) => {
+                                      onPatchCell(rowIndex, colIdx, nextVal);
+                                      setEditing(null);
+                                      focusGrid();
+                                    }}
+                                  />
+                                ) : (
+                                  <input
+                                    autoFocus
+                                    value={editing.draft}
+                                    {...slotProps('cellInput', 'sg-cell-input', styling)}
+                                    onChange={(e) =>
+                                      setEditing({ ...editing, draft: e.target.value })
+                                    }
+                                    onBlur={() => commitEdit()}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') {
+                                        e.preventDefault();
+                                        commitEdit(e.shiftKey ? 'up' : 'down');
+                                      } else if (e.key === 'Tab') {
+                                        e.preventDefault();
+                                        commitEdit(e.shiftKey ? 'left' : 'right');
+                                      } else if (e.key === 'Escape') {
+                                        e.preventDefault();
+                                        setEditing(null);
+                                        focusGrid();
+                                      }
+                                    }}
+                                  />
+                                )
+                              ) : (
+                                <>
+                                  <span className={!unstyled ? 'sg-cell-text' : undefined}>{value}</span>
+                                  {isFillHandleCorner && !unstyled && (
+                                    <span
+                                      className="sg-fill-handle"
+                                      title="Drag to fill cells (double-click to fill down)"
+                                      onMouseDown={(e) => {
+                                        e.stopPropagation();
+                                        e.preventDefault();
+                                        dragModeRef.current = 'fill';
+                                        setIsDraggingUI(true);
+                                      }}
+                                      onDoubleClick={(e) => {
+                                        e.stopPropagation();
+                                        handleFillHandleDoubleClick();
+                                      }}
+                                    />
+                                  )}
+                                </>
+                              )}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    );
+                  })}
+
+                  {virtualWindow.bottomSpacerHeight > 0 && (
+                    <tr aria-hidden="true" className={!unstyled ? 'sg-spacer-row' : undefined}>
+                      <td
+                        colSpan={totalColSpan}
+                        style={{ height: virtualWindow.bottomSpacerHeight, padding: 0, border: 0 }}
+                      />
+                    </tr>
+                  )}
+                </>
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Excel Bottom Sheet Tab & Live Status Bar (replaces pagination) */}
+        <div {...slotProps('pagination', 'sg-sheet-footer', styling)}>
+          <div className={!unstyled ? 'sg-sheet-footer-left' : undefined}>
+            <span className={!unstyled ? 'sg-sheet-tab' : undefined}>
+              {result.schema.sheetName}
+            </span>
+            <span className={!unstyled ? 'sg-viewport-meta' : undefined}>
+              {totalFiltered === 0
+                ? '0 rows'
+                : `Rows ${numberFmt.format(virtualWindow.visibleStart + 1)}–${numberFmt.format(
+                    virtualWindow.visibleEnd + 1,
+                  )} of ${numberFmt.format(totalFiltered)}`}
+            </span>
+
+            {totalFiltered > 25 && (
+              <form
+                className={!unstyled ? 'sg-jump-form' : undefined}
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const parsed = Number.parseInt(jumpRowInput, 10);
+                  if (Number.isFinite(parsed) && parsed >= 1 && parsed <= totalFiltered) {
+                    const targetPos = parsed - 1;
+                    selectSingleCell(targetPos, 0);
+                    scrollRowPosIntoView(targetPos, 'center');
+                    setJumpRowInput('');
+                    focusGrid();
+                  }
+                }}
+              >
+                <label className={!unstyled ? 'sg-jump-label' : undefined}>
+                  Go to row
+                  <input
+                    type="number"
+                    min={1}
+                    max={totalFiltered}
+                    placeholder={`1–${totalFiltered}`}
+                    value={jumpRowInput}
+                    className={!unstyled ? 'sg-jump-input' : undefined}
+                    onChange={(e) => setJumpRowInput(e.target.value)}
+                  />
+                </label>
+              </form>
             )}
-          </tbody>
-        </table>
-      </div>
-
-      <div {...slotProps('pagination', 'sg-pagination', styling)}>
-        <span>
-          Showing {totalFiltered === 0 ? 0 : numberFmt.format(pageStart + 1)}–
-          {numberFmt.format(Math.min(pageStart + pageSize, totalFiltered))} of{' '}
-          {numberFmt.format(totalFiltered)} rows
-        </span>
-
-        <div className={!unstyled ? 'sg-page-controls' : undefined}>
-          <div style={{ width: 112 }}>
-            <SheetSelect
-              compact
-              searchable={false}
-              ariaLabel="Rows per page"
-              value={String(pageSize)}
-              options={pageSizeOptions}
-              unstyled={unstyled}
-              onChange={(val) => {
-                setPageSize(Number(val));
-                setPage(1);
-              }}
-            />
           </div>
 
-          <button
-            type="button"
-            disabled={safePage <= 1}
-            className={!unstyled ? 'sg-page-btn' : undefined}
-            onClick={() => setPage(1)}
-            aria-label="First page"
-          >
-            «
-          </button>
-          <button
-            type="button"
-            disabled={safePage <= 1}
-            className={!unstyled ? 'sg-page-btn' : undefined}
-            onClick={() => setPage((p) => Math.max(1, p - 1))}
-            aria-label="Previous page"
-          >
-            ‹
-          </button>
-
-          {pageWindow.map((item, idx) =>
-            item === 'ellipsis' ? (
-              <span key={`e-${idx}`} style={{ padding: '0 4px' }}>
-                …
+          <div className={!unstyled ? 'sg-status-metrics' : undefined}>
+            {normalizedRange && selectedCellCount > 1 && (
+              <span className={!unstyled ? 'sg-status-chip' : undefined}>
+                <strong>{rangeRefLabel}</strong> (
+                {normalizedRange.maxRow - normalizedRange.minRow + 1}R ×{' '}
+                {normalizedRange.maxCol - normalizedRange.minCol + 1}C)
               </span>
-            ) : (
-              <button
-                key={item}
-                type="button"
-                className={
-                  !unstyled
-                    ? cx('sg-page-btn', item === safePage && 'sg-page-btn-active')
-                    : undefined
-                }
-                onClick={() => setPage(item)}
-              >
-                {numberFmt.format(item)}
-              </button>
-            ),
-          )}
-
-          <button
-            type="button"
-            disabled={safePage >= totalPages}
-            className={!unstyled ? 'sg-page-btn' : undefined}
-            onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-            aria-label="Next page"
-          >
-            ›
-          </button>
-          <button
-            type="button"
-            disabled={safePage >= totalPages}
-            className={!unstyled ? 'sg-page-btn' : undefined}
-            onClick={() => setPage(totalPages)}
-            aria-label="Last page"
-          >
-            »
-          </button>
-
-          {totalPages > 7 && (
-            <form
-              style={{ display: 'inline-flex', alignItems: 'center', gap: 4, marginLeft: 4 }}
-              onSubmit={(e) => {
-                e.preventDefault();
-                const parsed = Number.parseInt(jumpInput, 10);
-                if (Number.isFinite(parsed) && parsed >= 1 && parsed <= totalPages) {
-                  setPage(parsed);
-                  setJumpInput('');
-                }
-              }}
-            >
-              <input
-                type="number"
-                min={1}
-                max={totalPages}
-                placeholder="Page"
-                value={jumpInput}
-                className={!unstyled ? 'sg-input' : undefined}
-                style={{ width: 72, padding: '4px 6px' }}
-                onChange={(e) => setJumpInput(e.target.value)}
-              />
-            </form>
-          )}
+            )}
+            {selectionStats && selectionStats.selectedCount > 1 && (
+              <>
+                <span>
+                  Count: <strong>{numberFmt.format(selectionStats.nonEmptyCount)}</strong>
+                </span>
+                {selectionStats.numericCount > 0 && (
+                  <>
+                    <span>
+                      Sum: <strong>{decimalFmt.format(selectionStats.sum)}</strong>
+                    </span>
+                    <span>
+                      Avg: <strong>{decimalFmt.format(selectionStats.average)}</strong>
+                    </span>
+                    <span>
+                      Min: <strong>{decimalFmt.format(selectionStats.min)}</strong>
+                    </span>
+                    <span>
+                      Max: <strong>{decimalFmt.format(selectionStats.max)}</strong>
+                    </span>
+                  </>
+                )}
+              </>
+            )}
+            {selectedCellCount <= 1 && (
+              <span className={!unstyled ? 'sg-ready-badge' : undefined}>
+                {result.isValid ? 'Ready' : `${numberFmt.format(result.errorCellCount)} errors`}
+              </span>
+            )}
+          </div>
         </div>
       </div>
+
       {editHistory !== undefined && (
         <EditHistoryDrawer
           open={historyOpen}

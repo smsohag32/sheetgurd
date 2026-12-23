@@ -111,6 +111,11 @@ export function SheetGuardWorkbench<TColumns extends ColumnRecord>({
       lastInitialFileRef.current = initialFile;
       void validateFile(initialFile);
     }
+    return () => {
+      // Reset on cleanup so React StrictMode's simulated unmount/remount can
+      // re-trigger validation after the first in-flight run is aborted.
+      lastInitialFileRef.current = null;
+    };
   }, [initialFile, validateFile]);
 
   const handlePrimarySubmit = async () => {
