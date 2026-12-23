@@ -56,12 +56,12 @@
   "scripts": {
     "build": "tsup",
     "dev": "tsup --watch",
-    "demo": "pnpm --dir examples/playground dev",
+    "demo": "npm --prefix examples/playground run dev",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
-    "prepublishOnly": "pnpm typecheck && pnpm test && pnpm build"
+    "prepublishOnly": "npm run typecheck && npm test && npm run build"
   },
   "keywords": [
     "excel",

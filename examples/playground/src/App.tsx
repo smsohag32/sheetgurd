@@ -191,7 +191,11 @@ export function App() {
             <Menu size={18} />
           </button>
           <button type="button" className="pg-brand" onClick={() => goScenario(scenarioId)}>
-            <img src="/favicon.svg" alt="SheetGuard logo" className="pg-brand-logo" />
+            <img
+              src={`${import.meta.env.BASE_URL}favicon.svg`}
+              alt="SheetGuard logo"
+              className="pg-brand-logo"
+            />
             <span className="pg-brand-name">sheetguard</span>
             <span className="pg-brand-version">v0.2.2</span>
           </button>
@@ -354,10 +358,10 @@ export function App() {
             <button
               type="button"
               className="pg-install"
-              onClick={() => void copyText('install', 'pnpm add sheetguard')}
+              onClick={() => void copyText('install', 'npm install sheetguard')}
             >
               <span>
-                <span className="pg-install-prompt">$</span> pnpm add sheetguard
+                <span className="pg-install-prompt">$</span> npm install sheetguard
               </span>
               {copied === 'install' ? <Check size={13} /> : <Copy size={13} />}
             </button>

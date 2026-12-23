@@ -7,14 +7,14 @@ A standalone Vite + React + TypeScript demo and interactive learning studio for 
 From the repository root:
 
 ```bash
-pnpm demo
+npm run demo
 ```
 
 Or from this directory:
 
 ```bash
-pnpm install
-pnpm dev
+npm install
+npm run dev
 ```
 
 Open [http://localhost:5178](http://localhost:5178) in your browser.

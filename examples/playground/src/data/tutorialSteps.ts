@@ -33,11 +33,11 @@ export const TUTORIAL_SECTIONS: readonly TutorialSection[] = [
     codeTitle: 'Terminal',
     language: 'bash',
     code: `# Install core package
-pnpm add sheetguard
+npm install sheetguard
 
 # Optional peers (only install what you use)
-pnpm add xlsx     # .xlsx / .xls parsing
-pnpm add exceljs  # Styled .xlsx template & error report exports`,
+npm install xlsx     # .xlsx / .xls parsing
+npm install exceljs  # Styled .xlsx template & error report exports`,
   },
   {
     id: 'simple-schema',

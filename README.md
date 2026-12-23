@@ -7,9 +7,14 @@
 **Schema-driven Excel & CSV validation, styled template generation, error export, and Microsoft Excel-grade virtualized repair UI for TypeScript, Node.js, React, and Next.js.**
 
 [![npm version](https://img.shields.io/npm/v/sheetguard?style=flat-square&color=107c41)](https://www.npmjs.com/package/sheetguard)
+[![Live Demo](https://img.shields.io/badge/Live_Demo-Interactive_Playground-107c41?style=flat-square&logo=githubpages&logoColor=white)](https://smsohag32.github.io/sheetgurd/)
 [![license](https://img.shields.io/npm/l/sheetguard?style=flat-square&color=16a34a)](./LICENSE)
 [![TypeScript](https://img.shields.io/badge/TypeScript-Strict-3178c6?style=flat-square)](https://www.typescriptlang.org/)
 [![Zero Core Deps](https://img.shields.io/badge/Core_Dependencies-0-0f172a?style=flat-square)](#package-entrypoints)
+
+<p>
+  <a href="https://smsohag32.github.io/sheetgurd/"><strong>🚀 Try Live Interactive Playground &amp; Developer Guide →</strong></a>
+</p>
 
 <br />
 
@@ -57,8 +62,8 @@ pnpm add sheetguard
 Install only the optional peer dependencies your app needs:
 
 ```bash
-pnpm add xlsx      # Required only for reading .xlsx / .xls workbooks
-pnpm add exceljs   # Required only for sheetguard/template & styled .xlsx exports
+npm install xlsx      # Required only for reading .xlsx / .xls workbooks
+npm install exceljs   # Required only for sheetguard/template & styled .xlsx exports
 ```
 
 > CSV parsing/exporting and the core validation engine have **zero runtime dependencies**.
@@ -301,12 +306,14 @@ Measured on `tests/benchmarks/validate100k.test.ts` (**100,000 rows × 5 columns
 
 ## Interactive Playground & Developer Guide
 
-Explore live simple & complex SKU schemas, test 10,000-row virtualized Excel scrolling, browse every `sheetguard/ui` component, and read the interactive tutorial locally:
+**Live Demo:** **[https://smsohag32.github.io/sheetgurd/](https://smsohag32.github.io/sheetgurd/)**
+
+Explore live simple & complex SKU schemas, test 10,000-row virtualized Excel scrolling, browse every `sheetguard/ui` component, and read the interactive tutorial online or locally:
 
 ```bash
-pnpm install
-pnpm --dir examples/playground install
-pnpm demo
+npm install
+npm --prefix examples/playground install
+npm run demo
 ```
 
 Open **http://localhost:5178** in your browser. See [examples/playground/README.md](./examples/playground/README.md) for deployment instructions.
@@ -316,10 +323,10 @@ Open **http://localhost:5178** in your browser. See [examples/playground/README.
 ## Development
 
 ```bash
-pnpm install
-pnpm typecheck
-pnpm test
-pnpm build
+npm install
+npm run typecheck
+npm test
+npm run build
 ```
 
 ## License
