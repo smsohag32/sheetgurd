@@ -139,6 +139,24 @@ describe('validateWorkbook engine', () => {
     ).rejects.toThrow();
   });
 
+  it('auto-detects the real header row when a report has title banners above the table', async () => {
+    const csv = [
+      'ECL FIX,,,,',
+      'IFRS 9 Risk Suite — Monthly Report,,,,',
+      'Head Office Dhaka,,,,',
+      'accountNumber,segment,balance,disbursementDate,maturityDate',
+      'LN-2026-099,SME,15000,2026-01-01,2027-01-01',
+    ].join('\n');
+
+    const result = await validateWorkbook(csv, loansSchema);
+
+    expect(result.headers.headerRowIndex).toBe(3);
+    expect(result.headers.missingRequired).toEqual([]);
+    expect(result.totalRows).toBe(1);
+    expect(result.isValid).toBe(true);
+    expect(result.toTypedRows()[0]?.accountNumber).toBe('LN-2026-099');
+  });
+
   it('runs datasetRules on empty datasets', async () => {
     const result = await validateWorkbook(
       'accountNumber,segment,balance,disbursementDate,maturityDate\n',

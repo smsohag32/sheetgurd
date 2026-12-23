@@ -100,6 +100,8 @@ export interface UnmappedHeader {
  * Gives UI consumers everything needed to render an interactive column-mapper.
  */
 export interface HeaderDiagnostics {
+  /** 0-based row index in the worksheet where the table headers were detected. */
+  headerRowIndex: number;
   rawHeaders: string[];
   resolved: ResolvedHeader[];
   /** Canonical keys of required schema columns absent from the uploaded file. */

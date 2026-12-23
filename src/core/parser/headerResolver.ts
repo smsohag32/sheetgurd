@@ -27,6 +27,8 @@ export interface ResolveHeadersOptions {
    * Defaults to 0.35 (with a minimum floor of 2 edits for short column names).
    */
   fuzzyThresholdRatio?: number;
+  /** 0-based worksheet row index where `rawHeaders` originated (default: 0). */
+  headerRowIndex?: number;
 }
 
 const BOM_RE = /^\uFEFF/;
@@ -215,6 +217,7 @@ export function resolveHeaders<TColumns extends ColumnRecord>(
   }
 
   return {
+    headerRowIndex: options.headerRowIndex ?? 0,
     rawHeaders: [...rawHeaders],
     resolved,
     missingRequired,
@@ -222,4 +225,49 @@ export function resolveHeaders<TColumns extends ColumnRecord>(
     columnKeyToIndex,
     indexToColumnKey,
   };
+}
+
+/**
+ * Scans the leading rows of a spreadsheet to locate the real table header row
+ * when an uploaded workbook contains title banners, logos, or blank top rows.
+ *
+ * Returns `0` when the first row already matches the schema cleanly, or the
+ * 0-based index of the highest-scoring header row within `maxScanRows`.
+ */
+export function detectHeaderRowIndex<TColumns extends ColumnRecord>(
+  leadingRows: readonly (readonly string[])[],
+  schema: SheetSchema<TColumns>,
+  maxScanRows = 15,
+): number {
+  const limit = Math.min(leadingRows.length, Math.max(1, maxScanRows));
+  if (limit <= 1) return 0;
+
+  let bestIndex = 0;
+  let bestScore = -1;
+
+  for (let r = 0; r < limit; r++) {
+    const candidate = leadingRows[r];
+    if (!candidate || candidate.length === 0) continue;
+
+    const diag = resolveHeaders(candidate, schema);
+    const matched = diag.resolved.length;
+    if (matched === 0) continue;
+
+    // Weight required column matches higher so a title banner containing a single
+    // coincidental word never beats the actual column header row below it.
+    let requiredMatched = 0;
+    for (const item of diag.resolved) {
+      if (schema.columns[item.columnKey]?.config.required) {
+        requiredMatched++;
+      }
+    }
+
+    const score = matched * 10 + requiredMatched * 15;
+    if (score > bestScore) {
+      bestScore = score;
+      bestIndex = r;
+    }
+  }
+
+  return bestIndex;
 }

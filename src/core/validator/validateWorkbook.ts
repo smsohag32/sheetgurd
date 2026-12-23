@@ -14,7 +14,7 @@
 import { csvAdapter } from '../../adapters/csv.adapter.js';
 import { xlsxAdapter } from '../../adapters/xlsx.adapter.js';
 import { formatErrorMessage } from '../i18n/messages.js';
-import { resolveHeaders } from '../parser/headerResolver.js';
+import { detectHeaderRowIndex, resolveHeaders } from '../parser/headerResolver.js';
 import type {
   ColumnRecord,
   InferColumns,
@@ -50,6 +50,14 @@ export interface ValidateWorkbookOptions extends ParseSheetOptions {
   messages?: ErrorMessageCatalog;
   /** Explicit column remappings (`colIndex -> columnKey`) applied before validation. */
   manualMapping?: Readonly<Record<number, string>>;
+  /**
+   * Explicit 0-based worksheet row index containing column headers.
+   * When omitted, SheetGuard automatically scans up to `headerScanRows` (default 15)
+   * to skip report banners, company titles, or blank leading rows.
+   */
+  headerRowIndex?: number;
+  /** Maximum leading rows scanned for automatic header detection (default: 15). */
+  headerScanRows?: number;
 }
 
 export interface PatchCellResult {
@@ -191,11 +199,29 @@ async function validateParsedSheet<TColumns extends ColumnRecord>(
 
   throwIfAborted(signal);
 
-  const headers = resolveHeaders(parsed.headers, schema, {
+  const scanLimit = options.headerScanRows ?? 15;
+  const candidateRows: string[][] = [parsed.headers, ...parsed.rows.slice(0, Math.max(0, scanLimit - 1))];
+  const detectedHeaderRowIndex =
+    options.headerRowIndex !== undefined
+      ? Math.max(0, options.headerRowIndex)
+      : detectHeaderRowIndex(candidateRows, schema, scanLimit);
+
+  const effectiveHeaders =
+    detectedHeaderRowIndex === 0
+      ? parsed.headers
+      : (parsed.rows[detectedHeaderRowIndex - 1] ?? parsed.headers);
+
+  const effectiveRows =
+    detectedHeaderRowIndex === 0
+      ? parsed.rows
+      : parsed.rows.slice(detectedHeaderRowIndex);
+
+  const headers = resolveHeaders(effectiveHeaders, schema, {
     manualMapping: options.manualMapping,
+    headerRowIndex: detectedHeaderRowIndex,
   });
 
-  const matrix = parsed.rows;
+  const matrix = effectiveRows;
   const totalRows = matrix.length;
   const errors: SparseErrorMap = new Map();
   let errorCellCount = 0;

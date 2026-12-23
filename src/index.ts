@@ -54,6 +54,7 @@ export {
 export type { BooleanCoerceOptions, NumberCoerceOptions } from './core/coercer/primitives.js';
 
 export {
+  detectHeaderRowIndex,
   levenshteinDistance,
   normalizeHeaderToken,
   resolveHeaders,
