@@ -11,10 +11,16 @@
  */
 
 import { ArrowRight, CheckCircle2, History, Layers } from 'lucide-react';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { col, defineSheetSchema, type HeaderDiagnostics } from 'sheetguard';
 import type { CellEditEntry } from 'sheetguard/react';
-import { ColumnMapper, EditHistoryDrawer, SheetDropzone, SheetSelect } from 'sheetguard/ui';
+import {
+  ColumnMapper,
+  EditHistoryDrawer,
+  SheetDropzone,
+  SheetExcelEditor,
+  SheetSelect,
+} from 'sheetguard/ui';
 import { CodeBlock } from './CodeBlock';
 
 export interface ComponentsShowcaseProps {
@@ -93,6 +99,36 @@ const INITIAL_HISTORY: CellEditEntry[] = [
   },
 ];
 
+const demoEditorSchema = defineSheetSchema({
+  id: 'demo-editor-sku',
+  sheetName: 'SKU_Preview',
+  title: 'Live SheetExcelEditor Preview',
+  columns: {
+    sku: col.string().label('SKU Code').trim().unique().required(),
+    name: col.string().label('Product Name').trim().required(),
+    category: col
+      .enum(['ELECTRONICS', 'APPAREL', 'HOME'] as const)
+      .label('Category')
+      .caseInsensitive()
+      .required(),
+    price: col.number({ stripCurrency: true, allowCommas: true }).label('Price').min(0).required(),
+    stock: col.integer().label('Stock').min(0).required(),
+  },
+});
+
+function createEditorPreviewFile(): File {
+  const csv = [
+    'SKU Code,Product Name,Category,Price,Stock',
+    'SKU-101,Wireless Mouse,ELECTRONICS,"$49.00",120',
+    'SKU-102,Cotton Hoodie,APPAREL,"$54.00",85',
+    'SKU-103,Desk Lamp,GADGETS,"$32.00",40',
+    'SKU-104,USB-C Hub,ELECTRONICS,-12,60',
+    'SKU-105,Ceramic Mug,HOME,"$18.00",15.5',
+    'SKU-106,Monitor Stand,ELECTRONICS,"$65.00",72',
+  ].join('\n');
+  return new File([csv], 'editor_preview.csv', { type: 'text/csv;charset=utf-8' });
+}
+
 export function ComponentsShowcase({ theme, onOpenPlayground }: ComponentsShowcaseProps) {
   const [droppedFileName, setDroppedFileName] = useState<string | null>(null);
   const [templateNotice, setTemplateNotice] = useState(false);
@@ -100,6 +136,10 @@ export function ComponentsShowcase({ theme, onOpenPlayground }: ComponentsShowca
   const [selectedCategory, setSelectedCategory] = useState('ELECTRONICS');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [historyEntries, setHistoryEntries] = useState<CellEditEntry[]>(INITIAL_HISTORY);
+  const [previewReadOnly, setPreviewReadOnly] = useState(false);
+  const [previewShowStatus, setPreviewShowStatus] = useState(true);
+  const [previewShowTypes, setPreviewShowTypes] = useState(true);
+  const editorPreviewFile = useMemo(() => createEditorPreviewFile(), []);
 
   return (
     <div className="pg-container">
@@ -122,6 +162,82 @@ export function ComponentsShowcase({ theme, onOpenPlayground }: ComponentsShowca
       </div>
 
       <div className="pg-comp-grid">
+        {/* 0. Flagship SheetExcelEditor */}
+        <article className="pg-comp-card pg-comp-card-wide">
+          <div className="pg-comp-head">
+            <div>
+              <span className="pg-step-badge">&lt;SheetExcelEditor /&gt;</span>
+              <h2 className="pg-comp-title">Flagship All-in-One Excel Editor &amp; Viewer</h2>
+            </div>
+            <span className="pg-tag">Default Built-In · Overrideable</span>
+          </div>
+          <p className="pg-comp-desc">
+            The complete Microsoft Excel-grade spreadsheet editor &amp; viewer built into{' '}
+            <code>sheetguard/ui</code>. Includes sticky <code>Check / Status</code> column, column
+            type badges, million-row virtual scroll, <code>A–Z</code> / <code>1–N</code> bars,
+            cursor-drag selection, 4-way fill handle, right-click context menu,{' '}
+            <code>readOnly</code> viewer mode, and full render-slot overrides. Automatically
+            inherits your project&apos;s <code>--primary</code>, <code>--radius</code>, and{' '}
+            <code>.dark</code> theme tokens.
+          </p>
+          <div className="pg-comp-preview" data-sg-theme={theme}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16, alignItems: 'center' }}>
+              <label className="pg-check">
+                <input
+                  type="checkbox"
+                  checked={previewShowStatus}
+                  onChange={(e) => setPreviewShowStatus(e.target.checked)}
+                />
+                <span>showStatusColumn</span>
+              </label>
+              <label className="pg-check">
+                <input
+                  type="checkbox"
+                  checked={previewShowTypes}
+                  onChange={(e) => setPreviewShowTypes(e.target.checked)}
+                />
+                <span>showTypeBadges</span>
+              </label>
+              <label className="pg-check">
+                <input
+                  type="checkbox"
+                  checked={previewReadOnly}
+                  onChange={(e) => setPreviewReadOnly(e.target.checked)}
+                />
+                <span>readOnly (Viewer Mode)</span>
+              </label>
+            </div>
+            <SheetExcelEditor
+              schema={demoEditorSchema}
+              initialFile={editorPreviewFile}
+              subtitle="Drag cells, rows, or columns · Right-click for Excel menu · Toggle Viewer Mode above"
+              showStatusColumn={previewShowStatus}
+              showTypeBadges={previewShowTypes}
+              readOnly={previewReadOnly}
+              height={280}
+              theme={theme}
+              allowPartialSubmit
+            />
+          </div>
+          <CodeBlock
+            title="ProductExcelEditor.tsx"
+            language="tsx"
+            code={`import { SheetExcelEditor } from 'sheetguard/ui';
+import 'sheetguard/ui/styles.css';
+
+<SheetExcelEditor
+  schema={skuSchema}
+  showStatusColumn
+  showTypeBadges
+  readOnly={false}
+  renderToolbarActions={(ctx) => (
+    <button onClick={() => ctx.downloadTemplate()}>Custom Action</button>
+  )}
+  onComplete={(validRows) => console.log(validRows)}
+/>`}
+          />
+        </article>
+
         {/* 1. SheetDropzone */}
         <article className="pg-comp-card">
           <div className="pg-comp-head">

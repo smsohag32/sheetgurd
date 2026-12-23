@@ -30,7 +30,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { SheetGuardWorkbench } from 'sheetguard/ui';
+import { SheetExcelEditor } from 'sheetguard/ui';
 import { CodeBlock } from './components/CodeBlock';
 import { ComponentsShowcase } from './components/ComponentsShowcase';
 import { PLAYGROUND_SCENARIOS, type PlaygroundScenario } from './data/scenarios';
@@ -451,13 +451,15 @@ export function App() {
                 />
               )}
 
-              <SheetGuardWorkbench
+              <SheetExcelEditor
                 key={`${scenario.id}-${sampleSeed}`}
                 schema={scenario.schema}
                 title={scenario.schema.title}
                 subtitle={`${scenario.badge} — upload your own .xlsx / .csv anytime`}
                 initialFile={initialFile}
                 allowPartialSubmit={allowPartial}
+                showStatusColumn
+                showTypeBadges
                 theme={theme}
                 submitLabel="Import Valid Rows"
                 onComplete={(rows) => setSubmittedRows(rows as Record<string, unknown>[])}

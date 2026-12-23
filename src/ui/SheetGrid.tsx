@@ -25,6 +25,7 @@ import {
   useState,
   type ClipboardEvent,
   type KeyboardEvent,
+  type ReactNode,
 } from 'react';
 import type { ColumnRecord } from '../core/schema/defineSheetSchema.js';
 import type { ValidationResult } from '../core/validator/validateWorkbook.js';
@@ -46,7 +47,7 @@ import {
 import { SheetSelect } from './SheetSelect.js';
 import { cx, slotProps, type SheetGuardStylingProps } from './types.js';
 
-export type GridFilterMode = 'all' | 'errors';
+export type GridFilterMode = 'all' | 'errors' | 'valid';
 
 export interface SheetGridProps<TColumns extends ColumnRecord> extends SheetGuardStylingProps {
   result: ValidationResult<TColumns>;
@@ -64,6 +65,14 @@ export interface SheetGridProps<TColumns extends ColumnRecord> extends SheetGuar
   onRevertEdit?: (editId: string) => void;
   /** Initial filter tab (`'all'` by default so the full Excel sheet is immediately visible). */
   defaultFilterMode?: GridFilterMode;
+  /** Render the sticky `Check / Status` column (`Valid` / `N err` pills) beside row numbers (default: `true`). */
+  showStatusColumn?: boolean;
+  /** Render compact column data-type badges (`STR`, `NUM`, `DATE`, `ENUM`) in Row 1 headers (default: `true`). */
+  showTypeBadges?: boolean;
+  /** Lock cells to read-only Excel Viewer mode (default: `false`). */
+  readOnly?: boolean;
+  /** Optional custom actions injected into the grid toolbar (e.g. Auto-Fix buttons). */
+  toolbarActions?: ReactNode;
   /** Viewport max height in pixels for the virtualized scroll container (default: `520`). */
   height?: number;
   /** Fixed row height in pixels used by the virtual scroll engine (default: `34`). */
@@ -97,6 +106,10 @@ export function SheetGrid<TColumns extends ColumnRecord>({
   editHistory,
   onRevertEdit,
   defaultFilterMode = 'all',
+  showStatusColumn = true,
+  showTypeBadges = true,
+  readOnly = false,
+  toolbarActions,
   height = 520,
   rowHeight = 34,
   unstyled,
@@ -145,10 +158,18 @@ export function SheetGrid<TColumns extends ColumnRecord>({
   // Filter row indices without cloning `result.matrix`.
   const filteredRowIndices = useMemo(() => {
     void revision;
-    const baseIndices =
-      filterMode === 'errors'
-        ? result.invalidRowIndices
-        : Array.from({ length: result.totalRows }, (_, i) => i);
+    let baseIndices: readonly number[];
+    if (filterMode === 'errors') {
+      baseIndices = result.invalidRowIndices;
+    } else if (filterMode === 'valid') {
+      const valid: number[] = [];
+      for (let i = 0; i < result.totalRows; i++) {
+        if (!result.errors.has(i)) valid.push(i);
+      }
+      baseIndices = valid;
+    } else {
+      baseIndices = Array.from({ length: result.totalRows }, (_, i) => i);
+    }
 
     const q = searchQuery.trim().toLowerCase();
     if (q.length === 0) {
@@ -981,7 +1002,8 @@ export function SheetGrid<TColumns extends ColumnRecord>({
     normalizedRange.minCol === 0 &&
     normalizedRange.maxCol === colCount - 1;
 
-  const totalColSpan = headers.length + (onDeleteRows ? 2 : 1);
+  const totalColSpan = headers.length + (onDeleteRows && !readOnly ? 2 : 1) + (showStatusColumn ? 1 : 0);
+  const effectiveDeleteRows = readOnly ? undefined : onDeleteRows;
 
   // Slice ONLY the virtual window (~35 DOM rows) from `filteredRowIndices`.
   const renderedPositions = useMemo(() => {
@@ -1027,11 +1049,27 @@ export function SheetGrid<TColumns extends ColumnRecord>({
             )}
             onClick={() => setFilterMode('errors')}
           >
-            Errors Only ({numberFmt.format(result.invalidRowCount)})
+            Errors ({numberFmt.format(result.invalidRowCount)})
+          </button>
+          <button
+            type="button"
+            {...slotProps(
+              'filterButton',
+              'sg-filter-btn',
+              styling,
+              cx(
+                filterMode === 'valid' && !unstyled && 'sg-filter-btn-active',
+                filterMode === 'valid' && classNames?.filterButtonActive,
+              ),
+            )}
+            onClick={() => setFilterMode('valid')}
+          >
+            Valid ({numberFmt.format(result.validRowCount)})
           </button>
         </div>
 
         <div className={!unstyled ? 'sg-actions' : undefined}>
+          {toolbarActions}
           <input
             type="search"
             placeholder="Search rows..."
@@ -1040,7 +1078,7 @@ export function SheetGrid<TColumns extends ColumnRecord>({
             onChange={(e) => setSearchQuery(e.target.value)}
           />
 
-          {onDeleteRows && rowsPendingDelete.length > 0 && (
+          {effectiveDeleteRows && rowsPendingDelete.length > 0 && (
             <button
               type="button"
               {...slotProps('dangerButton', 'sg-btn sg-btn-danger sg-btn-sm', styling)}
@@ -1050,7 +1088,7 @@ export function SheetGrid<TColumns extends ColumnRecord>({
             </button>
           )}
 
-          {selectedCellCount > 1 && (
+          {!readOnly && selectedCellCount > 1 && (
             <button
               type="button"
               {...slotProps('secondaryButton', 'sg-btn sg-btn-secondary sg-btn-sm', styling)}
@@ -1424,11 +1462,13 @@ export function SheetGrid<TColumns extends ColumnRecord>({
             type="text"
             aria-label="Active cell value"
             placeholder={
-              activeAnchorRowIdx !== undefined
-                ? 'Edit cell value...'
-                : 'Click or drag any cell, row number, or column header...'
+              readOnly
+                ? 'Read-only cell preview'
+                : activeAnchorRowIdx !== undefined
+                  ? 'Edit cell value...'
+                  : 'Click or drag any cell, row number, or column header...'
             }
-            disabled={activeAnchorRowIdx === undefined || activeAnchorColIdx === undefined}
+            disabled={readOnly || activeAnchorRowIdx === undefined || activeAnchorColIdx === undefined}
             value={formulaDraft ?? activeCellValue}
             className={!unstyled ? 'sg-formula-input' : undefined}
             onChange={(e) => setFormulaDraft(e.target.value)}
@@ -1499,7 +1539,7 @@ export function SheetGrid<TColumns extends ColumnRecord>({
             <thead {...slotProps('thead', 'sg-thead', styling)}>
               {/* Dedicated Excel Column-Letter Bar (A, B, C...) */}
               <tr className={!unstyled ? 'sg-colbar-row' : undefined}>
-                {onDeleteRows && (
+                {effectiveDeleteRows && (
                   <th
                     className={!unstyled ? 'sg-th sg-colbar-cell sg-checkbox-col sg-sticky-left-0' : undefined}
                     aria-hidden="true"
@@ -1512,7 +1552,7 @@ export function SheetGrid<TColumns extends ColumnRecord>({
                     styling,
                     cx(
                       !unstyled && 'sg-colbar-cell sg-corner-cell',
-                      onDeleteRows
+                      effectiveDeleteRows
                         ? !unstyled && 'sg-sticky-left-checkbox'
                         : !unstyled && 'sg-sticky-left-0',
                       isAllSelected && !unstyled && 'sg-corner-cell-active',
@@ -1527,6 +1567,20 @@ export function SheetGrid<TColumns extends ColumnRecord>({
                 >
                   <span className={!unstyled ? 'sg-corner-triangle' : undefined} aria-hidden="true" />
                 </th>
+                {showStatusColumn && (
+                  <th
+                    className={
+                      !unstyled
+                        ? cx(
+                            'sg-th sg-colbar-cell sg-status-col',
+                            effectiveDeleteRows ? 'sg-sticky-status-with-cb' : 'sg-sticky-status-no-cb',
+                          )
+                        : undefined
+                    }
+                  >
+                    CHECK
+                  </th>
+                )}
 
                 {headers.map((rawHeader, colIdx) => {
                   const colKey = result.headers.indexToColumnKey.get(colIdx);
@@ -1633,7 +1687,7 @@ export function SheetGrid<TColumns extends ColumnRecord>({
 
               {/* Excel Row 1: Column Labels Header Row */}
               <tr className={!unstyled ? 'sg-header-row' : undefined}>
-                {onDeleteRows && (
+                {effectiveDeleteRows && (
                   <th className={!unstyled ? 'sg-th sg-header-cell sg-checkbox-col sg-sticky-left-0' : undefined}>
                     <input
                       type="checkbox"
@@ -1649,7 +1703,7 @@ export function SheetGrid<TColumns extends ColumnRecord>({
                     !unstyled
                       ? cx(
                           'sg-th sg-td-rownum sg-rownum-header',
-                          onDeleteRows ? 'sg-sticky-left-checkbox' : 'sg-sticky-left-0',
+                          effectiveDeleteRows ? 'sg-sticky-left-checkbox' : 'sg-sticky-left-0',
                         )
                       : undefined
                   }
@@ -1657,12 +1711,27 @@ export function SheetGrid<TColumns extends ColumnRecord>({
                 >
                   1
                 </th>
+                {showStatusColumn && (
+                  <th
+                    className={
+                      !unstyled
+                        ? cx(
+                            'sg-th sg-header-cell sg-status-col',
+                            effectiveDeleteRows ? 'sg-sticky-status-with-cb' : 'sg-sticky-status-no-cb',
+                          )
+                        : undefined
+                    }
+                  >
+                    Status
+                  </th>
+                )}
 
                 {headers.map((rawHeader, colIdx) => {
                   const colKey = result.headers.indexToColumnKey.get(colIdx);
                   const colDef = colKey ? result.schema.columns[colKey] : undefined;
                   const display = colDef?.config.label ?? (rawHeader || `Col ${colIdx + 1}`);
                   const customWidth = colWidths[colIdx];
+                  const kindLabel = colDef?.config.kind;
 
                   return (
                     <th
@@ -1682,10 +1751,23 @@ export function SheetGrid<TColumns extends ColumnRecord>({
                         handleColHeaderMouseDown(colIdx, e.shiftKey);
                       }}
                     >
-                      <span className={!unstyled ? 'sg-col-title' : undefined}>
-                        {display}
-                        {colDef?.config.required ? ' *' : ''}
-                      </span>
+                      <div className={!unstyled ? 'sg-header-cell-inner' : undefined}>
+                        <span className={!unstyled ? 'sg-col-title' : undefined}>
+                          {display}
+                          {colDef?.config.required ? ' *' : ''}
+                        </span>
+                        {showTypeBadges && kindLabel && !unstyled && (
+                          <span className="sg-col-type-badge">
+                            {kindLabel === 'integer'
+                              ? 'int'
+                              : kindLabel === 'number'
+                                ? 'num'
+                                : kindLabel === 'boolean'
+                                  ? 'bool'
+                                  : kindLabel}
+                          </span>
+                        )}
+                      </div>
                     </th>
                   );
                 })}
@@ -1741,7 +1823,7 @@ export function SheetGrid<TColumns extends ColumnRecord>({
                         )}
                         style={{ ...styles?.tr, height: rowHeight }}
                       >
-                        {onDeleteRows && (
+                        {effectiveDeleteRows && (
                           <td className={!unstyled ? 'sg-td sg-checkbox-col sg-sticky-left-0' : undefined}>
                             <input
                               type="checkbox"
@@ -1761,7 +1843,7 @@ export function SheetGrid<TColumns extends ColumnRecord>({
                             !unstyled
                               ? cx(
                                   'sg-td sg-td-rownum',
-                                  onDeleteRows ? 'sg-sticky-left-checkbox' : 'sg-sticky-left-0',
+                                  effectiveDeleteRows ? 'sg-sticky-left-checkbox' : 'sg-sticky-left-0',
                                   isRowInRange && 'sg-rownum-active',
                                   isFullRowSelected && 'sg-rownum-full-selected',
                                 )
@@ -1801,6 +1883,36 @@ export function SheetGrid<TColumns extends ColumnRecord>({
                         >
                           {rowIndex + 2}
                         </td>
+                        {showStatusColumn && (() => {
+                          const rowErrCount = rowErrors ? Object.keys(rowErrors).length : 0;
+                          return (
+                            <td
+                              className={
+                                !unstyled
+                                  ? cx(
+                                      'sg-td sg-status-col',
+                                      effectiveDeleteRows
+                                        ? 'sg-sticky-status-with-cb'
+                                        : 'sg-sticky-status-no-cb',
+                                    )
+                                  : undefined
+                              }
+                            >
+                              <span
+                                className={
+                                  !unstyled
+                                    ? cx(
+                                        'sg-row-pill',
+                                        rowErrCount > 0 ? 'sg-row-pill-err' : 'sg-row-pill-ok',
+                                      )
+                                    : undefined
+                                }
+                              >
+                                {rowErrCount > 0 ? `${rowErrCount} err` : 'Valid'}
+                              </span>
+                            </td>
+                          );
+                        })()}
 
                         {headers.map((_, colIdx) => {
                           const cellErr = rowErrors?.[colIdx];
@@ -1940,7 +2052,7 @@ export function SheetGrid<TColumns extends ColumnRecord>({
                                 }
                               }}
                               onDoubleClick={() => {
-                                if (!isEditingCell) {
+                                if (!readOnly && !isEditingCell) {
                                   setEditing({ rowIndex, colIndex: colIdx, draft: value });
                                 }
                               }}
@@ -1987,7 +2099,7 @@ export function SheetGrid<TColumns extends ColumnRecord>({
                               ) : (
                                 <>
                                   <span className={!unstyled ? 'sg-cell-text' : undefined}>{value}</span>
-                                  {isFillHandleCorner && !unstyled && (
+                                  {!readOnly && isFillHandleCorner && !unstyled && (
                                     <span
                                       className="sg-fill-handle"
                                       title="Drag to fill cells (double-click to fill down)"

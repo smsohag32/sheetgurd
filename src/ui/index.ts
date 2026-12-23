@@ -6,6 +6,12 @@
  * enable `unstyled` mode for full Tailwind / shadcn control.
  */
 
+export { SheetExcelEditor } from './SheetExcelEditor.js';
+export type {
+  SheetExcelEditorContext,
+  SheetExcelEditorProps,
+} from './SheetExcelEditor.js';
+
 export { SheetGuardWorkbench } from './SheetGuardWorkbench.js';
 export type { SheetGuardWorkbenchProps } from './SheetGuardWorkbench.js';
 

@@ -46,7 +46,7 @@ Define your spreadsheet schema once and get five production capabilities automat
 | `sheetguard/template` | `generateTemplate` (styled `.xlsx` with native Excel dropdowns & `Instructions`) | Node.js, Browser, Server Actions |
 | `sheetguard/exporter` | `exportErrorReport` (red cells + comments) & `exportCleanWorkbook` (`.xlsx`/`.csv`) | Node.js, Browser, Server Actions |
 | `sheetguard/react` | `useSheetValidator` (Undo/Redo, `editHistory`, `deleteRows`) & `useSheetStaging` | React 18/19, Next.js App Router |
-| `sheetguard/ui` | `<SheetGuardWorkbench />`, `<SheetGrid />`, `<ColumnMapper />`, `<EditHistoryDrawer />`, `<SheetSelect />` | React 18/19, Next.js App Router |
+| `sheetguard/ui` | `<SheetExcelEditor />`, `<SheetGuardWorkbench />`, `<SheetGrid />`, `<ColumnMapper />`, `<EditHistoryDrawer />`, `<SheetSelect />` | React 18/19, Next.js App Router |
 | `sheetguard/ui/styles.css` | Opt-in CSS variables theme that auto-inherits host CSS tokens (`--card`, `--primary`, etc.) | Optional stylesheet |
 
 ---
@@ -152,22 +152,24 @@ export type LoanRow = InferSheetRow<typeof loansSchema>;
 
 ---
 
-### 2. Drop-In Interactive Workbench (`sheetguard/ui`)
+### 2. Built-In Overrideable Excel Editor (`<SheetExcelEditor />`)
 
-Render a complete upload, header-mapping, validation, inline-repair, and export workflow in ~20 lines:
+Render a complete, host-theme-adaptive Excel editor & viewer in ~15 lines — with render slots (`renderHeader`, `renderToolbarActions`, `renderFooterActions`, `renderEmptyState`), sticky `Check / Status` column, type badges, and `readOnly` viewer mode:
 
 ```tsx
 'use client';
 
-import { SheetGuardWorkbench } from 'sheetguard/ui';
+import { SheetExcelEditor } from 'sheetguard/ui';
 import 'sheetguard/ui/styles.css';
 import { loansSchema } from './loansSchema';
 
 export function LoanImportPage() {
   return (
-    <SheetGuardWorkbench
+    <SheetExcelEditor
       schema={loansSchema}
       subtitle="Upload monthly core loan snapshot (.xlsx or .csv)"
+      showStatusColumn
+      showTypeBadges
       onComplete={(validRows) => {
         // Strongly typed as LoanRow[]
         console.log('Submitting valid rows:', validRows.length);
