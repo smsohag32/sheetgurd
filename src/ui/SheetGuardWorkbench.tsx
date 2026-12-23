@@ -7,12 +7,14 @@
  * slots, `styles` slots, or `unstyled` mode.
  */
 
+import { useEffect, useRef } from 'react';
 import type {
   ColumnRecord,
   InferColumns,
   SheetSchema,
 } from '../core/schema/defineSheetSchema.js';
 import type { ErrorMessageCatalog, WorkbookAdapter } from '../core/types.js';
+import type { ValidationResult } from '../core/validator/validateWorkbook.js';
 import { useSheetValidator } from '../react/useSheetValidator.js';
 import { ColumnMapper } from './ColumnMapper.js';
 import { SheetDropzone } from './SheetDropzone.js';
@@ -26,8 +28,22 @@ export interface SheetGuardWorkbenchProps<TColumns extends ColumnRecord>
   title?: string;
   /** Optional subtitle displayed below the heading. */
   subtitle?: string;
+  /** Optional pre-staged file to start validating immediately on mount. */
+  initialFile?: File | null;
   /** Invoked when the user clicks the submit CTA with clean typed rows. */
   onComplete?: (rows: InferColumns<TColumns>[]) => void | Promise<void>;
+  /**
+   * Invoked with a ready-to-upload clean `.xlsx` / `.csv` `File` containing valid
+   * rows. Uses CSV automatically above 50,000 rows for sub-second serialization.
+   */
+  onAttachCleanFile?: (payload: {
+    file: File;
+    result: ValidationResult<TColumns>;
+  }) => void | Promise<void>;
+  /** Optional custom template download handler (defaults to built-in `.xlsx` generator). */
+  onDownloadTemplate?: () => void | Promise<void>;
+  /** Optional cancel callback rendering a Cancel button in the workbench header. */
+  onCancel?: () => void;
   /** Label for the primary submit button (default: `'Import Valid Rows'`). */
   submitLabel?: string;
   /** Allow submitting valid rows even when some rows still have errors (default: false). */
@@ -48,7 +64,11 @@ export function SheetGuardWorkbench<TColumns extends ColumnRecord>({
   schema,
   title,
   subtitle,
+  initialFile,
   onComplete,
+  onAttachCleanFile,
+  onDownloadTemplate,
+  onCancel,
   submitLabel = 'Import Valid Rows',
   allowPartialSubmit = false,
   showTemplateDownload = true,
@@ -61,6 +81,7 @@ export function SheetGuardWorkbench<TColumns extends ColumnRecord>({
   theme,
 }: SheetGuardWorkbenchProps<TColumns>) {
   const styling: SheetGuardStylingProps = { unstyled, classNames, styles, theme };
+  const lastInitialFileRef = useRef<File | null>(null);
 
   const {
     status,
@@ -81,6 +102,39 @@ export function SheetGuardWorkbench<TColumns extends ColumnRecord>({
     cancel,
     reset,
   } = useSheetValidator(schema, { chunkSize, messages, adapter });
+
+  useEffect(() => {
+    if (initialFile && initialFile !== lastInitialFileRef.current) {
+      lastInitialFileRef.current = initialFile;
+      void validateFile(initialFile);
+    }
+  }, [initialFile, validateFile]);
+
+  const handlePrimarySubmit = async () => {
+    if (!result) return;
+    if (onAttachCleanFile) {
+      const { exportCleanWorkbook } = await import('../exporter/exportCleanWorkbook.js');
+      const useCsv = result.validRowCount > 50_000;
+      const format = useCsv ? 'csv' : 'xlsx';
+      const bytes = await exportCleanWorkbook(result, {
+        format,
+        onlyValid: true,
+        headerStyle: 'key',
+      });
+      const mime =
+        format === 'csv'
+          ? 'text/csv;charset=utf-8'
+          : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+      const file = new File([new Uint8Array(bytes)], `${schema.id}_validated.${format}`, {
+        type: mime,
+        lastModified: Date.now(),
+      });
+      await onAttachCleanFile({ file, result });
+    }
+    if (onComplete) {
+      await onComplete(result.toTypedRows({ onlyValid: true }));
+    }
+  };
 
   const canSubmit =
     result !== null &&
@@ -125,6 +179,16 @@ export function SheetGuardWorkbench<TColumns extends ColumnRecord>({
               Upload Another File
             </button>
           )}
+
+          {onCancel && (
+            <button
+              type="button"
+              {...slotProps('secondaryButton', 'sg-btn sg-btn-secondary', styling)}
+              onClick={onCancel}
+            >
+              Cancel
+            </button>
+          )}
         </div>
       </header>
 
@@ -137,7 +201,11 @@ export function SheetGuardWorkbench<TColumns extends ColumnRecord>({
       {status === 'idle' && (
         <SheetDropzone
           onFileSelect={(file) => void validateFile(file)}
-          onDownloadTemplate={showTemplateDownload ? () => void downloadTemplate() : undefined}
+          onDownloadTemplate={
+            showTemplateDownload
+              ? () => void (onDownloadTemplate ? onDownloadTemplate() : downloadTemplate())
+              : undefined
+          }
           {...styling}
         />
       )}
@@ -223,12 +291,12 @@ export function SheetGuardWorkbench<TColumns extends ColumnRecord>({
               Export Clean (.xlsx)
             </button>
 
-            {onComplete && (
+            {(onComplete || onAttachCleanFile) && (
               <button
                 type="button"
                 disabled={!canSubmit}
                 {...slotProps('primaryButton', 'sg-btn sg-btn-primary', styling)}
-                onClick={() => void onComplete(result.toTypedRows({ onlyValid: true }))}
+                onClick={() => void handlePrimarySubmit()}
               >
                 {submitLabel} ({numberFmt.format(result.validRowCount)})
               </button>
