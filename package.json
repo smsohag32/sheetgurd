@@ -1,6 +1,6 @@
 {
   "name": "sheetguard",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Schema-driven Excel and CSV validation, template generation, and error export engine.",
   "license": "MIT",
   "author": "Sohag Sheik",
