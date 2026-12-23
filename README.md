@@ -1,13 +1,21 @@
 <div align="center">
 
+<img src="./assets/logo.svg" alt="SheetGuard Logo" width="84" height="84" />
+
 # sheetguard
 
-**Schema-driven Excel & CSV validation, styled template generation, error export, and interactive repair UI for TypeScript, Node.js, React, and Next.js.**
+**Schema-driven Excel & CSV validation, styled template generation, error export, and Microsoft Excel-grade virtualized repair UI for TypeScript, Node.js, React, and Next.js.**
 
-[![npm version](https://img.shields.io/npm/v/sheetguard?style=flat-square&color=0f172a)](https://www.npmjs.com/package/sheetguard)
+[![npm version](https://img.shields.io/npm/v/sheetguard?style=flat-square&color=107c41)](https://www.npmjs.com/package/sheetguard)
 [![license](https://img.shields.io/npm/l/sheetguard?style=flat-square&color=16a34a)](./LICENSE)
 [![TypeScript](https://img.shields.io/badge/TypeScript-Strict-3178c6?style=flat-square)](https://www.typescriptlang.org/)
 [![Zero Core Deps](https://img.shields.io/badge/Core_Dependencies-0-0f172a?style=flat-square)](#package-entrypoints)
+
+<br />
+
+<img src="./assets/sheetguard-excel-editor.png" alt="SheetGuard Virtualized Excel Editor UI — 10,000+ rows with A-Z column bar, 1-N row bar, inline error flags, Formula Bar, and live status bar" width="100%" />
+
+*Built-in `<SheetGuardWorkbench />` & `<SheetGrid />` editing 10,000+ rows with zero pagination, A–Z column bar, 1–N row bar, instant O(1) validation, and dark/light theme support.*
 
 </div>
 
@@ -164,13 +172,13 @@ export function LoanImportPage() {
 }
 ```
 
-#### Built-in Spreadsheet Editor Features (`<SheetGrid />`)
-- **Inline Editing & Enum Dropdowns** — Double-click any cell to edit; `enum` columns automatically open a searchable `<SheetSelect />` dropdown.
-- **Multi-Cell Range Selection & Clear** — Click and drag (or `Shift+Click`) across cells and press `Delete` / `Backspace` (or click **Clear**) to wipe all selected values at once.
-- **Excel Fill-Handle Drag-Down** — Grab the bottom-right corner handle on any selected cell/range and drag down to fill rows below with live green preview.
-- **Multi-Row Selection & Bulk Delete** — Select rows via checkboxes (`Shift+Click` supported) and click **Delete Rows** to remove and re-validate cleanly.
-- **Find & Replace + Jump to Next Error** — Bulk-replace exact values across visible rows or step through red error cells one by one.
-- **Edit History Drawer + Undo/Redo** — Compact **Edits (`N`)** pill before Undo opens a slide-over drawer with `old → new` diffs, timestamps, **Undo Last**, and per-edit **Revert**.
+#### Built-in Microsoft Excel-Grade Editor (`<SheetGrid />`)
+- **Million-Row Virtualized Scrolling** — Smooth continuous vertical scrolling up to 1M+ rows at 60 FPS (~35 DOM rows mounted) with a bottom active **Sheet Tab** and **Go to row** jumper.
+- **Dedicated `A–Z` Column Bar & `1, 2, 3...` Row Bar** — Click, `Shift+Click`, or drag across column letters or row numbers to select full columns/rows with active header accent bars, plus a top-left Select-All corner (`Ctrl+A`).
+- **Cursor-Drag Cell Selection & 4-Way Fill Handle** — Drag across cells for crisp perimeter range selection, grab the bottom-right fill handle to auto-fill **down, up, left, or right**, or double-click to auto-fill down.
+- **Right-Click Context Menu** — Built-in floating Excel action menu (`Cut`, `Copy`, `Paste`, `Edit Cell`, `Clear Contents`, `Trim Whitespace`, `Fill Down`, `Fill Right`, `Select Row/Column`, `Delete Row(s)`, `Undo/Redo`).
+- **Name Box & `fx` Formula Bar** — Live A1 reference (`B4:D8`), full-value formula bar editor, inline validation error pill, single-border inline cell editing, and searchable `<SheetSelect />` dropdowns for `enum` columns.
+- **Excel Clipboard (TSV) & Live Status Bar** — Copy/Cut/Paste (`Ctrl+C`, `Ctrl+X`, `Ctrl+V`) directly with Microsoft Excel & Google Sheets, drag-to-resize columns, Find & Replace, **Next Error** jump, slide-over **Edit History Drawer**, and live `Count`, `Sum`, `Avg`, `Min`, `Max` aggregations.
 
 ---
 
@@ -288,6 +296,20 @@ Measured on `tests/benchmarks/validate100k.test.ts` (**100,000 rows × 5 columns
 - **Full 100k-row validation:** ~1.0–1.5s (non-blocking chunked execution)
 - **Single-cell `patchCell()` on a 100k-row sheet:** **< 1 ms** (O(1) cell + uniqueness peer delta)
 - **Valid-row error memory overhead:** **0 bytes** (sparse `Map<rowIndex, Record<colIndex, CellError>>`)
+
+---
+
+## Interactive Playground & Developer Guide
+
+Explore live simple & complex SKU schemas, test 10,000-row virtualized Excel scrolling, browse every `sheetguard/ui` component, and read the interactive tutorial locally:
+
+```bash
+pnpm install
+pnpm --dir examples/playground install
+pnpm demo
+```
+
+Open **http://localhost:5178** in your browser. See [examples/playground/README.md](./examples/playground/README.md) for deployment instructions.
 
 ---
 

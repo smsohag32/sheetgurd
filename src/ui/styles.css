@@ -409,9 +409,10 @@
   position: relative;
   text-align: left;
   font-weight: 600;
-  font-size: 12px;
+  font-size: 11.5px;
+  letter-spacing: 0.01em;
   color: var(--sg-text-muted);
-  padding: 6px 10px;
+  padding: 6px 12px 7px;
   border-bottom: 1px solid var(--sg-border-strong);
   border-right: 1px solid var(--sg-border);
   background: var(--sg-surface);
@@ -432,13 +433,64 @@
 .sg-th-active {
   background: var(--sg-selection-header-bg);
   color: var(--sg-selection-accent);
-  box-shadow: inset 0 -2px 0 0 var(--sg-selection-accent);
+  box-shadow: inset 0 -2.5px 0 0 var(--sg-selection-accent);
 }
 
 .sg-th-full-selected {
   background: var(--sg-selection-header-full-bg);
   color: var(--sg-selection-accent);
-  box-shadow: inset 0 -2px 0 0 var(--sg-selection-accent);
+  box-shadow: inset 0 -2.5px 0 0 var(--sg-selection-accent);
+}
+
+/* Dedicated Excel A–Z Column Letter Bar */
+.sg-colbar-row {
+  height: 28px;
+}
+
+.sg-colbar-cell {
+  height: 28px;
+  padding: 0 8px;
+  text-align: center;
+  background: var(--sg-surface);
+  border-bottom: 1px solid var(--sg-border);
+  font-family: var(--sg-font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--sg-text-muted);
+}
+
+.sg-colbar-letter {
+  display: inline-block;
+  line-height: 1;
+  letter-spacing: 0.03em;
+}
+
+/* Excel Row 1 Header Row (Column Labels) */
+.sg-header-row {
+  height: 34px;
+}
+
+.sg-header-cell {
+  height: 34px;
+  padding: 0 12px;
+  background: color-mix(in srgb, var(--sg-surface) 55%, var(--sg-bg));
+  color: var(--sg-text);
+  font-size: 12px;
+  font-weight: 600;
+  border-bottom: 1.5px solid var(--sg-border-strong);
+  cursor: pointer;
+}
+
+.sg-header-cell:hover {
+  background: var(--sg-surface-hover);
+}
+
+.sg-rownum-header {
+  padding: 0;
+  font-weight: 500;
+  color: var(--sg-text-muted);
+  border-bottom: 1.5px solid var(--sg-border-strong);
+  cursor: default;
 }
 
 .sg-th-inner {
@@ -550,24 +602,31 @@
   background: var(--sg-bg);
 }
 
+.sg-tr:hover > .sg-td-cell:not(.sg-cell-in-range):not(.sg-cell-error):not(.sg-cell-editing) {
+  background: color-mix(in srgb, var(--sg-surface) 70%, var(--sg-bg));
+}
+
 .sg-td {
-  padding: 6px 10px;
+  padding: 0 12px;
   border-bottom: 1px solid var(--sg-border);
   border-right: 1px solid var(--sg-border);
   white-space: nowrap;
-  max-width: 260px;
+  max-width: 280px;
   vertical-align: middle;
+  font-variant-numeric: tabular-nums;
 }
 
 .sg-td-cell {
   position: relative;
   overflow: visible;
   cursor: cell;
+  color: var(--sg-text);
   --sg-edge-t: 0 0 0 0 transparent;
   --sg-edge-b: 0 0 0 0 transparent;
   --sg-edge-l: 0 0 0 0 transparent;
   --sg-edge-r: 0 0 0 0 transparent;
   box-shadow: var(--sg-edge-t), var(--sg-edge-b), var(--sg-edge-l), var(--sg-edge-r);
+  transition: background-color 60ms ease;
 }
 
 .sg-cell-text {
@@ -575,7 +634,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  min-height: 18px;
+  line-height: 20px;
 }
 
 .sg-td-rownum {
@@ -600,35 +659,77 @@
 .sg-rownum-active {
   background: var(--sg-selection-header-bg);
   color: var(--sg-selection-accent);
-  font-weight: 600;
-  box-shadow: inset -2px 0 0 0 var(--sg-selection-accent);
+  font-weight: 700;
+  box-shadow: inset -3px 0 0 0 var(--sg-selection-accent);
 }
 
 .sg-rownum-full-selected {
   background: var(--sg-selection-header-full-bg);
   color: var(--sg-selection-accent);
   font-weight: 700;
-  box-shadow: inset -2px 0 0 0 var(--sg-selection-accent);
+  box-shadow: inset -3px 0 0 0 var(--sg-selection-accent);
 }
 
+/*
+ * Error cells use a soft tint + Excel-style red corner flag instead of an inset
+ * box-shadow so they never fight with the selection perimeter edges.
+ */
 .sg-cell-error {
   background: var(--sg-danger-bg);
   color: var(--sg-danger-text);
-  box-shadow: inset 0 0 0 1px var(--sg-danger-border);
+}
+
+.sg-cell-error::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 0;
+  height: 0;
+  border-style: solid;
+  border-width: 0 7px 7px 0;
+  border-color: transparent var(--sg-danger) transparent transparent;
+  pointer-events: none;
+}
+
+/*
+ * Editing state: the <td> owns the single 2px focus ring and the <input> fills
+ * the cell edge-to-edge with no border of its own (Excel-style, no double border).
+ */
+.sg-cell-editing {
+  padding: 0;
+  background: var(--sg-bg);
+  box-shadow:
+    inset 0 0 0 2px var(--sg-selection-accent),
+    0 4px 14px -4px rgba(15, 23, 42, 0.18);
+  z-index: 3;
+}
+
+.sg-cell-editing::before {
+  display: none;
 }
 
 .sg-cell-input {
+  display: block;
   width: 100%;
+  height: 100%;
   min-width: 96px;
+  min-height: 32px;
   font-family: inherit;
   font-size: 13px;
   color: var(--sg-text);
-  background: var(--sg-bg);
-  border: 2px solid var(--sg-selection-accent);
-  border-radius: 2px;
-  padding: 2px 5px;
-  margin: -3px -6px;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 0 12px;
+  margin: 0;
   outline: none;
+  box-shadow: none;
+  caret-color: var(--sg-selection-accent);
+}
+
+.sg-cell-editing .sg-select-root {
+  padding: 3px 4px;
 }
 
 .sg-pagination {
@@ -1098,13 +1199,19 @@
   position: absolute;
   right: -4px;
   bottom: -4px;
-  width: 9px;
-  height: 9px;
+  width: 8px;
+  height: 8px;
   background: var(--sg-selection-accent);
   border: 1.5px solid var(--sg-bg);
-  border-radius: 1px;
+  border-radius: 2px;
+  box-shadow: 0 0 0 0.5px var(--sg-selection-accent);
   cursor: crosshair;
-  z-index: 5;
+  z-index: 6;
+  transition: transform 100ms ease;
+}
+
+.sg-fill-handle:hover {
+  transform: scale(1.25);
 }
 
 .sg-sheet-footer {

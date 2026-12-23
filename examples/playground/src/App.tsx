@@ -1,35 +1,35 @@
 /**
- * Enterprise SaaS Studio shell for the SheetGuard Interactive Playground & Developer Guide.
+ * Documentation-grade studio shell for the SheetGuard Playground.
  *
- * Uses a sleek left-sidebar application layout (inspired by Linear & Supabase Studio):
- * - Fixed left sidebar housing live spreadsheet workspaces, UI Component Gallery,
- *   Developer Guide, Excel Shortcuts, live Theme Accent swatches, and Light/Dark toggle.
- * - Minimal sticky top utility bar with breadcrumb and workspace actions.
- * - Full-bleed main canvas putting `<SheetGuardWorkbench />` immediately above the fold.
+ * Layout is modeled on world-class docs sites (react.dev, Vercel, Stripe docs):
+ * - Full-width top header: brand, Ctrl+K command search, Workspace/Docs switch, theme toggle.
+ * - Left sidebar with grouped, collapsible navigation (Workspaces / Learn / Reference).
+ * - Centered reading column with eyebrow breadcrumb, large title, lead paragraph, and a
+ *   "What you'll try" card — followed by the live `<SheetGuardWorkbench />` Excel editor.
+ * - Right "On this page" table of contents on the Developer Guide for wide screens.
  */
 
 import {
-  ArrowRight,
   BookOpen,
   Box,
   Check,
+  ChevronDown,
   ChevronRight,
   Code2,
   Copy,
-  Database,
-  FileSpreadsheet,
   Keyboard,
   Layers,
   Menu,
   Moon,
   RotateCcw,
+  Search,
   Sun,
   Table2,
   Users,
   X,
   Zap,
 } from 'lucide-react';
-import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { SheetGuardWorkbench } from 'sheetguard/ui';
 import { CodeBlock } from './components/CodeBlock';
 import { ComponentsShowcase } from './components/ComponentsShowcase';
@@ -37,114 +37,111 @@ import { PLAYGROUND_SCENARIOS, type PlaygroundScenario } from './data/scenarios'
 import { EXCEL_SHORTCUTS, TUTORIAL_SECTIONS } from './data/tutorialSteps';
 
 type AppView = 'workspace' | 'components' | 'guide' | 'shortcuts';
+type ThemeMode = 'light' | 'dark';
 
-interface AccentTheme {
+interface AccentPreset {
   id: string;
   label: string;
   light: string;
   dark: string;
-  softLight: string;
-  softDark: string;
 }
 
-const ACCENT_THEMES: readonly AccentTheme[] = [
-  {
-    id: 'emerald',
-    label: 'Excel Emerald',
-    light: '#107c41',
-    dark: '#22c55e',
-    softLight: 'rgba(16, 124, 65, 0.1)',
-    softDark: 'rgba(34, 197, 94, 0.15)',
-  },
-  {
-    id: 'indigo',
-    label: 'Indigo Pro',
-    light: '#4f46e5',
-    dark: '#818cf8',
-    softLight: 'rgba(79, 70, 229, 0.1)',
-    softDark: 'rgba(129, 140, 248, 0.16)',
-  },
-  {
-    id: 'ocean',
-    label: 'Ocean Blue',
-    light: '#0284c7',
-    dark: '#38bdf8',
-    softLight: 'rgba(2, 132, 199, 0.1)',
-    softDark: 'rgba(56, 189, 248, 0.16)',
-  },
-  {
-    id: 'slate',
-    label: 'Enterprise Slate',
-    light: '#0f172a',
-    dark: '#e2e8f0',
-    softLight: 'rgba(15, 23, 42, 0.08)',
-    softDark: 'rgba(226, 232, 240, 0.14)',
-  },
+/** Accent presets propagated to both the docs shell and `sheetguard/ui` CSS variables. */
+const ACCENTS: readonly AccentPreset[] = [
+  { id: 'cyan', label: 'React Cyan', light: '#087ea4', dark: '#58c4dc' },
+  { id: 'emerald', label: 'Excel Emerald', light: '#107c41', dark: '#34d399' },
+  { id: 'indigo', label: 'Indigo', light: '#4f46e5', dark: '#a5b4fc' },
+  { id: 'amber', label: 'Amber', light: '#b45309', dark: '#fbbf24' },
 ];
 
-function getScenarioIcon(id: string) {
-  switch (id) {
-    case 'simple-contacts':
-      return <Users size={15} />;
-    case 'simple-sku':
-      return <Box size={15} />;
-    case 'complex-sku':
-      return <Table2 size={15} />;
-    case 'bulk-sku-10k':
-      return <Zap size={15} />;
-    default:
-      return <Database size={15} />;
-  }
+const SCENARIO_ICONS: Record<string, ReactNode> = {
+  'simple-contacts': <Users size={15} />,
+  'simple-sku': <Box size={15} />,
+  'complex-sku': <Table2 size={15} />,
+  'bulk-sku-10k': <Zap size={15} />,
+};
+
+/** Converts a hex color into an `rgba()` string for soft accent tints. */
+function hexToRgba(hex: string, alpha: number): string {
+  const clean = hex.replace('#', '');
+  const r = Number.parseInt(clean.slice(0, 2), 16);
+  const g = Number.parseInt(clean.slice(2, 4), 16);
+  const b = Number.parseInt(clean.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
 export function App() {
   const [view, setView] = useState<AppView>('workspace');
-  const [theme, setTheme] = useState<'light' | 'dark'>('light');
-  const [accentId, setAccentId] = useState<string>('emerald');
-  const [scenarioId, setScenarioId] = useState<string>(PLAYGROUND_SCENARIOS[0]!.id);
+  const [theme, setTheme] = useState<ThemeMode>('dark');
+  const [accentId, setAccentId] = useState('cyan');
+  const [scenarioId, setScenarioId] = useState(PLAYGROUND_SCENARIOS[0]!.id);
   const [sampleSeed, setSampleSeed] = useState(0);
-  const [showSchemaCode, setShowSchemaCode] = useState(false);
-  const [allowPartialSubmit, setAllowPartialSubmit] = useState(true);
+  const [showSchema, setShowSchema] = useState(false);
+  const [allowPartial, setAllowPartial] = useState(true);
   const [submittedRows, setSubmittedRows] = useState<Record<string, unknown>[] | null>(null);
-  const [copiedInstall, setCopiedInstall] = useState(false);
-  const [activeGuideId, setActiveGuideId] = useState<string>(TUTORIAL_SECTIONS[0]!.id);
+  const [copied, setCopied] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({
+    workspaces: true,
+    learn: true,
+    reference: true,
+  });
+  const searchRef = useRef<HTMLInputElement | null>(null);
 
-  const activeScenario: PlaygroundScenario = useMemo(
+  const scenario: PlaygroundScenario = useMemo(
     () => PLAYGROUND_SCENARIOS.find((s) => s.id === scenarioId) ?? PLAYGROUND_SCENARIOS[0]!,
     [scenarioId],
   );
-
-  const activeAccent = useMemo(
-    () => ACCENT_THEMES.find((a) => a.id === accentId) ?? ACCENT_THEMES[0]!,
-    [accentId],
-  );
+  const accent = ACCENTS.find((a) => a.id === accentId) ?? ACCENTS[0]!;
 
   const initialFile = useMemo(() => {
     void sampleSeed;
-    return activeScenario.createSampleFile();
-  }, [activeScenario, sampleSeed]);
+    return scenario.createSampleFile();
+  }, [scenario, sampleSeed]);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
     document.documentElement.classList.toggle('dark', theme === 'dark');
   }, [theme]);
 
-  // Propagate live theme accent tokens to both the studio shell and `sheetguard/ui`.
-  const dynamicThemeVars = useMemo(() => {
-    const accent = theme === 'dark' ? activeAccent.dark : activeAccent.light;
-    const soft = theme === 'dark' ? activeAccent.softDark : activeAccent.softLight;
-    return {
-      '--pg-accent': accent,
-      '--pg-accent-soft': soft,
-      '--sg-selection-accent': accent,
-      '--sg-selection-bg': soft,
-      '--sg-selection-header-bg': soft,
-      '--sg-selection-header-full-bg': soft,
-    } as CSSProperties;
-  }, [theme, activeAccent]);
+  // Ctrl/Cmd + K focuses the sidebar command search, matching modern docs UX.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        searchRef.current?.focus();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
-  const handleSelectScenario = (id: string) => {
+  const accentColor = theme === 'dark' ? accent.dark : accent.light;
+  const themeVars = {
+    '--pg-accent': accentColor,
+    '--pg-accent-soft': hexToRgba(accentColor, theme === 'dark' ? 0.14 : 0.09),
+    '--pg-accent-border': hexToRgba(accentColor, 0.32),
+    '--sg-selection-accent': accentColor,
+    '--sg-selection-bg': hexToRgba(accentColor, theme === 'dark' ? 0.14 : 0.08),
+    '--sg-selection-header-bg': hexToRgba(accentColor, theme === 'dark' ? 0.18 : 0.12),
+    '--sg-selection-header-full-bg': hexToRgba(accentColor, theme === 'dark' ? 0.26 : 0.18),
+  } as CSSProperties;
+
+  const q = searchQuery.trim().toLowerCase();
+  const matches = (text: string) => q.length === 0 || text.toLowerCase().includes(q);
+
+  const copyText = async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(key);
+      window.setTimeout(() => setCopied(null), 1600);
+    } catch {
+      // Clipboard may be unavailable on insecure origins; fail silently.
+    }
+  };
+
+  const goScenario = (id: string) => {
     setScenarioId(id);
     setView('workspace');
     setSubmittedRows(null);
@@ -152,322 +149,336 @@ export function App() {
     setMobileNavOpen(false);
   };
 
-  const handleSelectView = (nextView: AppView) => {
-    setView(nextView);
+  const goView = (next: AppView) => {
+    setView(next);
     setMobileNavOpen(false);
+    window.scrollTo({ top: 0 });
   };
 
-  const handleCopyInstall = async () => {
-    try {
-      await navigator.clipboard.writeText('pnpm add sheetguard');
-      setCopiedInstall(true);
-      window.setTimeout(() => setCopiedInstall(false), 1800);
-    } catch {
-      // Ignore clipboard failures in restricted contexts.
-    }
-  };
+  const toggleGroup = (key: string) =>
+    setOpenGroups((prev) => ({ ...prev, [key]: !prev[key] }));
 
-  const currentBreadcrumb =
-    view === 'workspace'
-      ? activeScenario.name
-      : view === 'components'
-        ? 'UI Components'
-        : view === 'guide'
-          ? 'Developer Guide'
-          : 'Excel Shortcuts';
+  const renderGroupHeader = (key: string, label: string) => (
+    <button type="button" className="pg-group-head" onClick={() => toggleGroup(key)}>
+      <span>{label}</span>
+      {openGroups[key] || q ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+    </button>
+  );
+
+  const visibleScenarios = PLAYGROUND_SCENARIOS.filter(
+    (s) => matches(s.name) || matches(s.category),
+  );
+  const visibleGuide = TUTORIAL_SECTIONS.filter((s) => matches(s.title));
+  const referenceItems: Array<{ id: AppView; label: string; icon: ReactNode }> = [
+    { id: 'components', label: 'UI Components', icon: <Layers size={15} /> },
+    { id: 'shortcuts', label: 'Excel Shortcuts', icon: <Keyboard size={15} /> },
+  ];
+  const visibleReference = referenceItems.filter((r) => matches(r.label));
 
   return (
-    <div className="pg-app" style={dynamicThemeVars}>
-      {/* Mobile Sidebar Backdrop */}
-      {mobileNavOpen && (
-        <div
-          className="pg-sidebar-backdrop"
-          onClick={() => setMobileNavOpen(false)}
-          aria-hidden="true"
-        />
-      )}
-
-      {/* Left Enterprise Navigation Sidebar */}
-      <aside className={`pg-sidebar ${mobileNavOpen ? 'pg-sidebar-open' : ''}`}>
-        <div className="pg-sidebar-brand">
-          <div className="pg-brand">
-            <div className="pg-brand-mark" aria-hidden="true">
-              <FileSpreadsheet size={16} />
-            </div>
-            <div className="pg-brand-text">
-              <span className="pg-brand-name">sheetguard</span>
-              <span className="pg-version-pill">v0.2.2</span>
-            </div>
-          </div>
+    <div className="pg-app" style={themeVars}>
+      {/* ------------------------------------------------------------------ */}
+      {/* Top Header                                                          */}
+      {/* ------------------------------------------------------------------ */}
+      <header className="pg-header">
+        <div className="pg-header-brand">
           <button
             type="button"
-            className="pg-mobile-close"
-            onClick={() => setMobileNavOpen(false)}
-            aria-label="Close navigation"
+            className="pg-icon-btn pg-only-mobile"
+            onClick={() => setMobileNavOpen(true)}
+            aria-label="Open navigation"
           >
-            <X size={16} />
+            <Menu size={18} />
+          </button>
+          <button type="button" className="pg-brand" onClick={() => goScenario(scenarioId)}>
+            <img src="/favicon.svg" alt="SheetGuard logo" className="pg-brand-logo" />
+            <span className="pg-brand-name">sheetguard</span>
+            <span className="pg-brand-version">v0.2.2</span>
           </button>
         </div>
 
-        <div className="pg-sidebar-scroll">
-          {/* Live Workspaces Group */}
-          <div className="pg-nav-group">
-            <div className="pg-nav-group-label">Live Workspaces</div>
-            <div className="pg-nav-list">
-              {PLAYGROUND_SCENARIOS.map((scenario) => {
-                const isActive = view === 'workspace' && scenario.id === activeScenario.id;
-                return (
+        <div className="pg-header-search">
+          <Search size={15} className="pg-search-icon" />
+          <input
+            ref={searchRef}
+            type="search"
+            placeholder="Search workspaces & docs"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            aria-label="Search navigation"
+          />
+          <span className="pg-search-kbd">
+            <kbd>Ctrl</kbd>
+            <kbd>K</kbd>
+          </span>
+        </div>
+
+        <nav className="pg-header-nav" aria-label="Primary">
+          <button
+            type="button"
+            className={`pg-top-link ${view === 'workspace' ? 'pg-top-link-active' : ''}`}
+            onClick={() => goScenario(scenarioId)}
+          >
+            Workspace
+          </button>
+          <button
+            type="button"
+            className={`pg-top-link ${view !== 'workspace' ? 'pg-top-link-active' : ''}`}
+            onClick={() => goView('guide')}
+          >
+            Docs
+          </button>
+          <span className="pg-header-divider" />
+          <button
+            type="button"
+            className="pg-icon-btn"
+            onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+            aria-label="Toggle color mode"
+            title="Toggle color mode"
+          >
+            {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
+          </button>
+        </nav>
+      </header>
+
+      <div className="pg-body">
+        {mobileNavOpen && (
+          <div className="pg-backdrop" onClick={() => setMobileNavOpen(false)} aria-hidden="true" />
+        )}
+
+        {/* ---------------------------------------------------------------- */}
+        {/* Left Sidebar                                                      */}
+        {/* ---------------------------------------------------------------- */}
+        <aside className={`pg-sidebar ${mobileNavOpen ? 'pg-sidebar-open' : ''}`}>
+          <div className="pg-sidebar-mobile-head pg-only-mobile">
+            <span className="pg-brand-name">Navigation</span>
+            <button
+              type="button"
+              className="pg-icon-btn"
+              onClick={() => setMobileNavOpen(false)}
+              aria-label="Close navigation"
+            >
+              <X size={16} />
+            </button>
+          </div>
+
+          <nav className="pg-sidebar-nav">
+            {visibleScenarios.length > 0 && (
+              <div className="pg-group">
+                {renderGroupHeader('workspaces', 'Live Workspaces')}
+                {(openGroups.workspaces || q) &&
+                  visibleScenarios.map((s) => {
+                    const active = view === 'workspace' && s.id === scenario.id;
+                    return (
+                      <button
+                        key={s.id}
+                        type="button"
+                        className={`pg-nav-link ${active ? 'pg-nav-link-active' : ''}`}
+                        onClick={() => goScenario(s.id)}
+                      >
+                        <span className="pg-nav-icon">{SCENARIO_ICONS[s.id]}</span>
+                        <span className="pg-nav-label">{s.name}</span>
+                        <span className="pg-nav-count">{s.badge.split(' • ')[0]}</span>
+                      </button>
+                    );
+                  })}
+              </div>
+            )}
+
+            {visibleGuide.length > 0 && (
+              <div className="pg-group">
+                {renderGroupHeader('learn', 'Learn')}
+                {(openGroups.learn || q) && (
+                  <>
+                    <button
+                      type="button"
+                      className={`pg-nav-link ${view === 'guide' ? 'pg-nav-link-active' : ''}`}
+                      onClick={() => goView('guide')}
+                    >
+                      <span className="pg-nav-icon">
+                        <BookOpen size={15} />
+                      </span>
+                      <span className="pg-nav-label">Quick Start Guide</span>
+                    </button>
+                    {view === 'guide' &&
+                      visibleGuide.map((sec) => (
+                        <a key={sec.id} href={`#guide-${sec.id}`} className="pg-nav-sublink">
+                          {sec.title}
+                        </a>
+                      ))}
+                  </>
+                )}
+              </div>
+            )}
+
+            {visibleReference.length > 0 && (
+              <div className="pg-group">
+                {renderGroupHeader('reference', 'Reference')}
+                {(openGroups.reference || q) &&
+                  visibleReference.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className={`pg-nav-link ${view === item.id ? 'pg-nav-link-active' : ''}`}
+                      onClick={() => goView(item.id)}
+                    >
+                      <span className="pg-nav-icon">{item.icon}</span>
+                      <span className="pg-nav-label">{item.label}</span>
+                    </button>
+                  ))}
+              </div>
+            )}
+
+            {visibleScenarios.length + visibleGuide.length + visibleReference.length === 0 && (
+              <p className="pg-empty-search">No results for “{searchQuery}”.</p>
+            )}
+          </nav>
+
+          <div className="pg-sidebar-foot">
+            <div className="pg-foot-row">
+              <span className="pg-foot-label">Accent</span>
+              <div className="pg-swatches">
+                {ACCENTS.map((a) => (
                   <button
-                    key={scenario.id}
+                    key={a.id}
                     type="button"
-                    className={`pg-nav-item ${isActive ? 'pg-nav-item-active' : ''}`}
-                    onClick={() => handleSelectScenario(scenario.id)}
-                  >
-                    <span className="pg-nav-item-icon">{getScenarioIcon(scenario.id)}</span>
-                    <span className="pg-nav-item-copy">
-                      <span className="pg-nav-item-title">{scenario.name}</span>
-                      <span className="pg-nav-item-meta">{scenario.badge}</span>
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Documentation & UI Group */}
-          <div className="pg-nav-group">
-            <div className="pg-nav-group-label">Library &amp; Docs</div>
-            <div className="pg-nav-list">
-              <button
-                type="button"
-                className={`pg-nav-item ${view === 'components' ? 'pg-nav-item-active' : ''}`}
-                onClick={() => handleSelectView('components')}
-              >
-                <span className="pg-nav-item-icon">
-                  <Layers size={15} />
-                </span>
-                <span className="pg-nav-item-title">UI Components</span>
-              </button>
-
-              <button
-                type="button"
-                className={`pg-nav-item ${view === 'guide' ? 'pg-nav-item-active' : ''}`}
-                onClick={() => handleSelectView('guide')}
-              >
-                <span className="pg-nav-item-icon">
-                  <BookOpen size={15} />
-                </span>
-                <span className="pg-nav-item-title">Developer Guide</span>
-              </button>
-
-              <button
-                type="button"
-                className={`pg-nav-item ${view === 'shortcuts' ? 'pg-nav-item-active' : ''}`}
-                onClick={() => handleSelectView('shortcuts')}
-              >
-                <span className="pg-nav-item-icon">
-                  <Keyboard size={15} />
-                </span>
-                <span className="pg-nav-item-title">Excel Shortcuts</span>
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* Bottom Theme, Accent & Install Footer */}
-        <div className="pg-sidebar-footer">
-          <div className="pg-theme-row">
-            <span className="pg-footer-label">Accent</span>
-            <div className="pg-swatch-row" role="radiogroup" aria-label="Theme accent color">
-              {ACCENT_THEMES.map((preset) => (
-                <button
-                  key={preset.id}
-                  type="button"
-                  title={preset.label}
-                  aria-label={preset.label}
-                  className={`pg-swatch ${accentId === preset.id ? 'pg-swatch-active' : ''}`}
-                  style={{ background: theme === 'dark' ? preset.dark : preset.light }}
-                  onClick={() => setAccentId(preset.id)}
-                />
-              ))}
-            </div>
-          </div>
-
-          <div className="pg-mode-switch" role="group" aria-label="Color mode">
-            <button
-              type="button"
-              className={`pg-mode-btn ${theme === 'light' ? 'pg-mode-btn-active' : ''}`}
-              onClick={() => setTheme('light')}
-            >
-              <Sun size={13} />
-              <span>Light</span>
-            </button>
-            <button
-              type="button"
-              className={`pg-mode-btn ${theme === 'dark' ? 'pg-mode-btn-active' : ''}`}
-              onClick={() => setTheme('dark')}
-            >
-              <Moon size={13} />
-              <span>Dark</span>
-            </button>
-          </div>
-
-          <button
-            type="button"
-            className="pg-install-box"
-            onClick={() => void handleCopyInstall()}
-            title="Copy install command"
-          >
-            <code>pnpm add sheetguard</code>
-            {copiedInstall ? <Check size={13} /> : <Copy size={13} />}
-          </button>
-        </div>
-      </aside>
-
-      {/* Main Content Area */}
-      <div className="pg-content-col">
-        {/* Minimal Sticky Top Utility Bar */}
-        <header className="pg-topbar">
-          <div className="pg-topbar-left">
-            <button
-              type="button"
-              className="pg-mobile-menu-btn"
-              onClick={() => setMobileNavOpen(true)}
-              aria-label="Open navigation menu"
-            >
-              <Menu size={18} />
-            </button>
-
-            <div className="pg-breadcrumb">
-              <span className="pg-breadcrumb-root">
-                {view === 'workspace' ? 'Workspace' : 'Docs'}
-              </span>
-              <ChevronRight size={14} className="pg-breadcrumb-sep" />
-              <span className="pg-breadcrumb-current">{currentBreadcrumb}</span>
-            </div>
-
-            {view === 'workspace' && (
-              <div className="pg-topbar-tags">
-                {activeScenario.highlights.slice(0, 3).map((tag) => (
-                  <span key={tag} className="pg-tag">
-                    {tag}
-                  </span>
+                    title={a.label}
+                    aria-label={a.label}
+                    className={`pg-swatch ${a.id === accentId ? 'pg-swatch-active' : ''}`}
+                    style={{ background: theme === 'dark' ? a.dark : a.light }}
+                    onClick={() => setAccentId(a.id)}
+                  />
                 ))}
               </div>
-            )}
+            </div>
+            <button
+              type="button"
+              className="pg-install"
+              onClick={() => void copyText('install', 'pnpm add sheetguard')}
+            >
+              <span>
+                <span className="pg-install-prompt">$</span> pnpm add sheetguard
+              </span>
+              {copied === 'install' ? <Check size={13} /> : <Copy size={13} />}
+            </button>
           </div>
+        </aside>
 
-          <div className="pg-topbar-right">
-            {view === 'workspace' ? (
-              <>
-                <label className="pg-toggle-label">
-                  <input
-                    type="checkbox"
-                    checked={allowPartialSubmit}
-                    onChange={(e) => setAllowPartialSubmit(e.target.checked)}
-                  />
-                  <span>Partial submit</span>
-                </label>
-
-                <button
-                  type="button"
-                  className={`pg-btn ${showSchemaCode ? 'pg-btn-active' : ''}`}
-                  onClick={() => setShowSchemaCode((v) => !v)}
-                >
-                  <Code2 size={14} />
-                  <span>{showSchemaCode ? 'Hide Schema' : 'Schema Code'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  className="pg-btn"
-                  onClick={() => {
-                    setSubmittedRows(null);
-                    setSampleSeed((n) => n + 1);
-                  }}
-                >
-                  <RotateCcw size={14} />
-                  <span>Reset</span>
-                </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                className="pg-btn pg-btn-primary"
-                onClick={() => setView('workspace')}
-              >
-                <span>Open Live Editor</span>
-                <ArrowRight size={14} />
-              </button>
-            )}
-          </div>
-        </header>
-
-        {/* Scrollable Workspace Canvas */}
+        {/* ---------------------------------------------------------------- */}
+        {/* Main Content                                                      */}
+        {/* ---------------------------------------------------------------- */}
         <main className="pg-main">
           {view === 'workspace' && (
-            <div className="pg-workspace-wrap">
-              {showSchemaCode && (
-                <section className="pg-schema-drawer">
-                  <CodeBlock
-                    title={`schemas/${activeScenario.id}.ts`}
-                    language="ts"
-                    code={activeScenario.schemaCode}
-                  />
-                </section>
-              )}
-
-              {/* Primary Enterprise Excel Workbench (Immediately Above the Fold) */}
-              <section className="pg-workbench-stage">
-                <SheetGuardWorkbench
-                  key={`${activeScenario.id}-${sampleSeed}`}
-                  schema={activeScenario.schema}
-                  title={activeScenario.schema.title}
-                  subtitle={activeScenario.description}
-                  initialFile={initialFile}
-                  allowPartialSubmit={allowPartialSubmit}
-                  theme={theme}
-                  submitLabel="Import Valid Rows"
-                  onComplete={(validRows) => {
-                    setSubmittedRows(validRows as Record<string, unknown>[]);
-                  }}
-                />
-              </section>
-
-              {/* Compact Pro-Tip Footer Strip */}
-              <div className="pg-pro-tip">
-                <span className="pg-hint-dot" />
-                <span>
-                  <strong>Excel Power Tips:</strong> Drag across cells, row numbers, or column
-                  headers (A–Z) • <strong>Right-click</strong> any cell for context menu • Drag the
-                  corner square to auto-fill 4 ways • Press <kbd>Ctrl+C</kbd> / <kbd>Ctrl+V</kbd> to
-                  copy/paste with Microsoft Excel.
-                </span>
+            <div className="pg-page pg-page-wide">
+              <div className="pg-page-head">
+                <div>
+                  <div className="pg-eyebrow-link">
+                    {scenario.category} <ChevronRight size={13} />
+                  </div>
+                  <h1 className="pg-page-title">{scenario.name}</h1>
+                  <p className="pg-page-lead">{scenario.description}</p>
+                </div>
+                <div className="pg-page-actions">
+                  <button
+                    type="button"
+                    className={`pg-pill-btn ${showSchema ? 'pg-pill-btn-active' : ''}`}
+                    onClick={() => setShowSchema((v) => !v)}
+                  >
+                    <Code2 size={14} />
+                    {showSchema ? 'Hide schema' : 'View schema'}
+                  </button>
+                  <button
+                    type="button"
+                    className="pg-pill-btn"
+                    onClick={() => void copyText('schema', scenario.schemaCode)}
+                  >
+                    {copied === 'schema' ? <Check size={14} /> : <Copy size={14} />}
+                    Copy schema
+                  </button>
+                  <button
+                    type="button"
+                    className="pg-pill-btn"
+                    onClick={() => {
+                      setSubmittedRows(null);
+                      setSampleSeed((n) => n + 1);
+                    }}
+                  >
+                    <RotateCcw size={14} />
+                    Reset
+                  </button>
+                </div>
               </div>
 
-              {/* Typed JSON Output Preview */}
+              <div className="pg-learn-card">
+                <div className="pg-learn-col">
+                  <h3>What you’ll try</h3>
+                  <ul>
+                    <li>Drag across cells, row numbers, or column headers to select ranges</li>
+                    <li>Right-click any cell for Cut, Copy, Paste, Fill, and Delete actions</li>
+                    <li>Double-click or start typing to edit — re-validation is instant</li>
+                    <li>Drag the corner handle to auto-fill in 4 directions</li>
+                  </ul>
+                </div>
+                <div className="pg-learn-col">
+                  <h3>Schema features</h3>
+                  <div className="pg-chip-row">
+                    {scenario.highlights.map((h) => (
+                      <span key={h} className="pg-chip">
+                        {h}
+                      </span>
+                    ))}
+                  </div>
+                  <label className="pg-check">
+                    <input
+                      type="checkbox"
+                      checked={allowPartial}
+                      onChange={(e) => setAllowPartial(e.target.checked)}
+                    />
+                    Allow importing valid rows while errors remain
+                  </label>
+                </div>
+              </div>
+
+              {showSchema && (
+                <CodeBlock
+                  title={`schemas/${scenario.id}.ts`}
+                  language="ts"
+                  code={scenario.schemaCode}
+                />
+              )}
+
+              <SheetGuardWorkbench
+                key={`${scenario.id}-${sampleSeed}`}
+                schema={scenario.schema}
+                title={scenario.schema.title}
+                subtitle={`${scenario.badge} — upload your own .xlsx / .csv anytime`}
+                initialFile={initialFile}
+                allowPartialSubmit={allowPartial}
+                theme={theme}
+                submitLabel="Import Valid Rows"
+                onComplete={(rows) => setSubmittedRows(rows as Record<string, unknown>[])}
+              />
+
               {submittedRows && (
-                <section className="pg-output-card">
-                  <div className="pg-output-header">
+                <section className="pg-output">
+                  <div className="pg-output-head">
                     <div>
-                      <h3 className="pg-output-title">
-                        Typed Output Ready ({submittedRows.length.toLocaleString()} valid rows)
-                      </h3>
-                      <p className="pg-output-sub">
-                        Produced by <code>onComplete(validRows)</code> with full TypeScript
-                        inference. Showing first {Math.min(5, submittedRows.length)} rows:
+                      <h3>Typed output · {submittedRows.length.toLocaleString()} rows</h3>
+                      <p>
+                        Delivered to <code>onComplete(validRows)</code> with full TypeScript
+                        inference. Showing the first {Math.min(5, submittedRows.length)}.
                       </p>
                     </div>
                     <button
                       type="button"
-                      className="pg-btn"
+                      className="pg-pill-btn"
                       onClick={() => setSubmittedRows(null)}
                     >
                       Dismiss
                     </button>
                   </div>
                   <CodeBlock
-                    title="onComplete(validRows) payload"
+                    title="validRows.json"
                     language="json"
                     code={JSON.stringify(submittedRows.slice(0, 5), null, 2)}
                   />
@@ -476,83 +487,71 @@ export function App() {
             </div>
           )}
 
-          {view === 'components' && (
-            <ComponentsShowcase
-              theme={theme}
-              onOpenPlayground={() => setView('workspace')}
-            />
-          )}
-
           {view === 'guide' && (
-            <div className="pg-container">
-              <div className="pg-guide-layout">
-                <aside className="pg-guide-sidebar">
-                  <div className="pg-sidebar-heading">On this page</div>
-                  <div className="pg-toc-list">
-                    {TUTORIAL_SECTIONS.map((sec) => (
-                      <a
-                        key={sec.id}
-                        href={`#guide-${sec.id}`}
-                        className={`pg-toc-item ${activeGuideId === sec.id ? 'pg-toc-item-active' : ''}`}
-                        onClick={() => setActiveGuideId(sec.id)}
-                      >
-                        <span className="pg-toc-step">{sec.step}</span>
-                        <span>{sec.title}</span>
-                      </a>
-                    ))}
-                  </div>
-                </aside>
-
-                <div className="pg-guide-content">
-                  <div className="pg-guide-intro">
-                    <div className="pg-eyebrow">
-                      <BookOpen size={13} />
-                      <span>Step-by-Step Developer Guide</span>
-                    </div>
-                    <h1 className="pg-hero-title">Build with SheetGuard</h1>
-                    <p className="pg-hero-subtitle">
-                      One schema powers validation, Excel template generation, error reports, and
-                      React inline repair UI. Copy any snippet directly into your project.
-                    </p>
-                  </div>
-
-                  {TUTORIAL_SECTIONS.map((sec) => (
-                    <article key={sec.id} id={`guide-${sec.id}`} className="pg-guide-card">
-                      <div className="pg-guide-card-head">
-                        <span className="pg-step-badge">Step {sec.step}</span>
-                        <h2 className="pg-guide-card-title">{sec.title}</h2>
-                        <p className="pg-guide-card-summary">{sec.summary}</p>
-                      </div>
-                      <p className="pg-guide-card-body">{sec.description}</p>
-                      {sec.callout && (
-                        <div className="pg-callout">
-                          <strong>{sec.callout.label}:</strong> {sec.callout.text}
-                        </div>
-                      )}
-                      <CodeBlock title={sec.codeTitle} language={sec.language} code={sec.code} />
-                    </article>
-                  ))}
+            <div className="pg-doc-layout">
+              <article className="pg-page pg-doc">
+                <div className="pg-eyebrow-link">
+                  Learn sheetguard <ChevronRight size={13} />
                 </div>
-              </div>
+                <div className="pg-doc-title-row">
+                  <h1 className="pg-page-title">Quick Start</h1>
+                </div>
+                <p className="pg-page-lead">
+                  Welcome to the sheetguard documentation! This page walks you through 80% of what
+                  you need to ship a production-grade Excel/CSV importer.
+                </p>
+
+                <div className="pg-learn-card pg-learn-card-single">
+                  <div className="pg-learn-col">
+                    <h3>You will learn</h3>
+                    <ul>
+                      {TUTORIAL_SECTIONS.map((s) => (
+                        <li key={s.id}>{s.title}</li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+
+                {TUTORIAL_SECTIONS.map((sec) => (
+                  <section key={sec.id} id={`guide-${sec.id}`} className="pg-doc-section">
+                    <h2>{sec.title}</h2>
+                    <p>{sec.description}</p>
+                    {sec.callout && (
+                      <div className="pg-callout">
+                        <strong>{sec.callout.label}</strong>
+                        <span>{sec.callout.text}</span>
+                      </div>
+                    )}
+                    <CodeBlock title={sec.codeTitle} language={sec.language} code={sec.code} />
+                  </section>
+                ))}
+              </article>
+
+              <aside className="pg-toc">
+                <div className="pg-toc-title">On this page</div>
+                {TUTORIAL_SECTIONS.map((sec) => (
+                  <a key={sec.id} href={`#guide-${sec.id}`} className="pg-toc-link">
+                    {sec.title}
+                  </a>
+                ))}
+              </aside>
             </div>
           )}
 
-          {view === 'shortcuts' && (
-            <div className="pg-container">
-              <div className="pg-shortcuts-header">
-                <div>
-                  <div className="pg-eyebrow">
-                    <Keyboard size={13} />
-                    <span>Microsoft Excel Parity</span>
-                  </div>
-                  <h1 className="pg-hero-title">Excel Editor Interactions &amp; Shortcuts</h1>
-                  <p className="pg-hero-subtitle">
-                    Every gesture, right-click menu action, and keyboard shortcut built into{' '}
-                    <code>&lt;SheetGrid /&gt;</code>.
-                  </p>
-                </div>
-              </div>
+          {view === 'components' && (
+            <ComponentsShowcase theme={theme} onOpenPlayground={() => goScenario(scenarioId)} />
+          )}
 
+          {view === 'shortcuts' && (
+            <div className="pg-page">
+              <div className="pg-eyebrow-link">
+                Reference <ChevronRight size={13} />
+              </div>
+              <h1 className="pg-page-title">Excel Shortcuts</h1>
+              <p className="pg-page-lead">
+                Every gesture, context-menu action, and keyboard shortcut built into{' '}
+                <code>&lt;SheetGrid /&gt;</code>.
+              </p>
               <div className="pg-shortcuts-grid">
                 {EXCEL_SHORTCUTS.map((item) => (
                   <div key={item.action} className="pg-shortcut-card">
@@ -563,8 +562,8 @@ export function App() {
                         </kbd>
                       ))}
                     </div>
-                    <h3 className="pg-shortcut-title">{item.action}</h3>
-                    <p className="pg-shortcut-desc">{item.detail}</p>
+                    <h3>{item.action}</h3>
+                    <p>{item.detail}</p>
                   </div>
                 ))}
               </div>

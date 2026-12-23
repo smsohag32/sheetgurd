@@ -1497,17 +1497,13 @@ export function SheetGrid<TColumns extends ColumnRecord>({
             )}
           >
             <thead {...slotProps('thead', 'sg-thead', styling)}>
-              <tr>
+              {/* Dedicated Excel Column-Letter Bar (A, B, C...) */}
+              <tr className={!unstyled ? 'sg-colbar-row' : undefined}>
                 {onDeleteRows && (
-                  <th className={!unstyled ? 'sg-th sg-checkbox-col sg-sticky-left-0' : undefined}>
-                    <input
-                      type="checkbox"
-                      aria-label="Select all rows"
-                      className={!unstyled ? 'sg-checkbox' : undefined}
-                      checked={allFilteredChecked}
-                      onChange={toggleAllFilteredRows}
-                    />
-                  </th>
+                  <th
+                    className={!unstyled ? 'sg-th sg-colbar-cell sg-checkbox-col sg-sticky-left-0' : undefined}
+                    aria-hidden="true"
+                  />
                 )}
                 <th
                   {...slotProps(
@@ -1515,7 +1511,7 @@ export function SheetGrid<TColumns extends ColumnRecord>({
                     'sg-th',
                     styling,
                     cx(
-                      !unstyled && 'sg-corner-cell',
+                      !unstyled && 'sg-colbar-cell sg-corner-cell',
                       onDeleteRows
                         ? !unstyled && 'sg-sticky-left-checkbox'
                         : !unstyled && 'sg-sticky-left-0',
@@ -1551,13 +1547,13 @@ export function SheetGrid<TColumns extends ColumnRecord>({
 
                   return (
                     <th
-                      key={colIdx}
+                      key={`colbar-${colIdx}`}
                       {...slotProps(
                         'th',
                         'sg-th',
                         styling,
                         cx(
-                          !unstyled && 'sg-th-selectable',
+                          !unstyled && 'sg-colbar-cell sg-th-selectable',
                           isColInRange && !unstyled && 'sg-th-active',
                           isFullColSelected && !unstyled && 'sg-th-full-selected',
                         ),
@@ -1602,13 +1598,7 @@ export function SheetGrid<TColumns extends ColumnRecord>({
                         }
                       }}
                     >
-                      <div className={!unstyled ? 'sg-th-inner' : undefined}>
-                        <span className={!unstyled ? 'sg-col-letter' : undefined}>{colLetter}</span>
-                        <span className={!unstyled ? 'sg-col-title' : undefined}>
-                          {display}
-                          {colDef?.config.required ? ' *' : ''}
-                        </span>
-                      </div>
+                      <span className={!unstyled ? 'sg-colbar-letter' : undefined}>{colLetter}</span>
                       {!unstyled && (
                         <span
                           className="sg-col-resizer"
@@ -1636,6 +1626,66 @@ export function SheetGrid<TColumns extends ColumnRecord>({
                           }}
                         />
                       )}
+                    </th>
+                  );
+                })}
+              </tr>
+
+              {/* Excel Row 1: Column Labels Header Row */}
+              <tr className={!unstyled ? 'sg-header-row' : undefined}>
+                {onDeleteRows && (
+                  <th className={!unstyled ? 'sg-th sg-header-cell sg-checkbox-col sg-sticky-left-0' : undefined}>
+                    <input
+                      type="checkbox"
+                      aria-label="Select all rows"
+                      className={!unstyled ? 'sg-checkbox' : undefined}
+                      checked={allFilteredChecked}
+                      onChange={toggleAllFilteredRows}
+                    />
+                  </th>
+                )}
+                <th
+                  className={
+                    !unstyled
+                      ? cx(
+                          'sg-th sg-td-rownum sg-rownum-header',
+                          onDeleteRows ? 'sg-sticky-left-checkbox' : 'sg-sticky-left-0',
+                        )
+                      : undefined
+                  }
+                  title="Excel row 1 (header row)"
+                >
+                  1
+                </th>
+
+                {headers.map((rawHeader, colIdx) => {
+                  const colKey = result.headers.indexToColumnKey.get(colIdx);
+                  const colDef = colKey ? result.schema.columns[colKey] : undefined;
+                  const display = colDef?.config.label ?? (rawHeader || `Col ${colIdx + 1}`);
+                  const customWidth = colWidths[colIdx];
+
+                  return (
+                    <th
+                      key={`hdr-${colIdx}`}
+                      className={!unstyled ? 'sg-th sg-header-cell' : undefined}
+                      style={{
+                        ...styles?.th,
+                        ...(customWidth !== undefined
+                          ? { width: customWidth, minWidth: customWidth, maxWidth: customWidth }
+                          : undefined),
+                      }}
+                      title={display}
+                      onMouseDown={(e) => {
+                        if (e.button !== 0) return;
+                        e.preventDefault();
+                        setContextMenu(null);
+                        handleColHeaderMouseDown(colIdx, e.shiftKey);
+                      }}
+                    >
+                      <span className={!unstyled ? 'sg-col-title' : undefined}>
+                        {display}
+                        {colDef?.config.required ? ' *' : ''}
+                      </span>
                     </th>
                   );
                 })}
@@ -1804,10 +1854,13 @@ export function SheetGrid<TColumns extends ColumnRecord>({
                                   cellErr && classNames?.errorCell,
                                   isInRange && !isAnchorCell && !unstyled && 'sg-cell-in-range',
                                   isAnchorCell && !isEditingCell && !unstyled && 'sg-cell-anchor',
-                                  isRangeTop && !unstyled && 'sg-range-top',
-                                  isRangeBottom && !unstyled && 'sg-range-bottom',
-                                  isRangeLeft && !unstyled && 'sg-range-left',
-                                  isRangeRight && !unstyled && 'sg-range-right',
+                                  // While editing, the cell renders a single focus ring via
+                                  // `sg-cell-editing`; suppress range edges to avoid a double border.
+                                  isEditingCell && !unstyled && 'sg-cell-editing',
+                                  isRangeTop && !isEditingCell && !unstyled && 'sg-range-top',
+                                  isRangeBottom && !isEditingCell && !unstyled && 'sg-range-bottom',
+                                  isRangeLeft && !isEditingCell && !unstyled && 'sg-range-left',
+                                  isRangeRight && !isEditingCell && !unstyled && 'sg-range-right',
                                   isFillPreviewCell && !unstyled && 'sg-cell-fill-preview',
                                 ),
                               )}
