@@ -6,7 +6,7 @@
  * directly to `result.patchCell()` for O(1) incremental re-validation.
  */
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ColumnRecord } from '../core/schema/defineSheetSchema.js';
 import type { ValidationResult } from '../core/validator/validateWorkbook.js';
 import type { CellEditEntry } from '../react/useSheetValidator.js';
@@ -21,6 +21,8 @@ export interface SheetGridProps<TColumns extends ColumnRecord> extends SheetGuar
   /** Revision counter bumped on in-place cell edits so the grid re-renders cleanly. */
   revision: number;
   onPatchCell: (rowIndex: number, colIndex: number, newValue: string) => void;
+  /** Optional bulk row deletion handler; enables row checkboxes and Delete Rows action. */
+  onDeleteRows?: (rowIndices: number[]) => void;
   canUndo?: boolean;
   canRedo?: boolean;
   onUndo?: () => void;
@@ -29,6 +31,13 @@ export interface SheetGridProps<TColumns extends ColumnRecord> extends SheetGuar
   editHistory?: readonly CellEditEntry[];
   onRevertEdit?: (editId: string) => void;
   defaultPageSize?: number;
+}
+
+interface CellRange {
+  anchorVisPos: number;
+  anchorCol: number;
+  focusVisPos: number;
+  focusCol: number;
 }
 
 const numberFmt = new Intl.NumberFormat();
@@ -58,6 +67,7 @@ export function SheetGrid<TColumns extends ColumnRecord>({
   result,
   revision,
   onPatchCell,
+  onDeleteRows,
   canUndo = false,
   canRedo = false,
   onUndo,
@@ -81,6 +91,8 @@ export function SheetGrid<TColumns extends ColumnRecord>({
   const [pageSize, setPageSize] = useState(defaultPageSize);
   const [jumpInput, setJumpInput] = useState('');
   const [selected, setSelected] = useState<{ rowIndex: number; colIndex: number } | null>(null);
+  const [cellRange, setCellRange] = useState<CellRange | null>(null);
+  const [selectedRows, setSelectedRows] = useState<Set<number>>(() => new Set());
   const [editing, setEditing] = useState<{ rowIndex: number; colIndex: number; draft: string } | null>(
     null,
   );
@@ -88,6 +100,12 @@ export function SheetGrid<TColumns extends ColumnRecord>({
   const [findText, setFindText] = useState('');
   const [replaceText, setReplaceText] = useState('');
   const [errorCursor, setErrorCursor] = useState(0);
+
+  // Drag states for rectangular cell selection and Excel-style fill-handle drag-down.
+  const isSelectingRangeRef = useRef(false);
+  const [fillPreviewEndVisPos, setFillPreviewEndVisPos] = useState<number | null>(null);
+  const isFillingRef = useRef(false);
+  const lastCheckedVisPosRef = useRef<number | null>(null);
 
   // Filter row indices without cloning `result.matrix`.
   const filteredRowIndices = useMemo(() => {
@@ -128,6 +146,115 @@ export function SheetGrid<TColumns extends ColumnRecord>({
     if (!editing) return;
     onPatchCell(editing.rowIndex, editing.colIndex, editing.draft);
     setEditing(null);
+  };
+
+  // Normalized rectangular bounds for active multi-cell range selection.
+  const normalizedRange = useMemo(() => {
+    if (!cellRange) return null;
+    return {
+      minRow: Math.min(cellRange.anchorVisPos, cellRange.focusVisPos),
+      maxRow: Math.max(cellRange.anchorVisPos, cellRange.focusVisPos),
+      minCol: Math.min(cellRange.anchorCol, cellRange.focusCol),
+      maxCol: Math.max(cellRange.anchorCol, cellRange.focusCol),
+    };
+  }, [cellRange]);
+
+  const selectedCellCount = normalizedRange
+    ? (normalizedRange.maxRow - normalizedRange.minRow + 1) *
+      (normalizedRange.maxCol - normalizedRange.minCol + 1)
+    : 0;
+
+  const clearSelectedRange = () => {
+    if (!normalizedRange) return;
+    for (let visPos = normalizedRange.minRow; visPos <= normalizedRange.maxRow; visPos++) {
+      const rowIndex = visibleRowIndices[visPos];
+      if (rowIndex === undefined) continue;
+      for (let colIdx = normalizedRange.minCol; colIdx <= normalizedRange.maxCol; colIdx++) {
+        onPatchCell(rowIndex, colIdx, '');
+      }
+    }
+  };
+
+  // Global mouseup handler commits range selection or Excel fill-handle drag-down.
+  useEffect(() => {
+    const handleMouseUp = () => {
+      if (isSelectingRangeRef.current) {
+        isSelectingRangeRef.current = false;
+      }
+
+      if (isFillingRef.current && normalizedRange && fillPreviewEndVisPos !== null) {
+        const srcHeight = normalizedRange.maxRow - normalizedRange.minRow + 1;
+        for (let targetVis = normalizedRange.maxRow + 1; targetVis <= fillPreviewEndVisPos; targetVis++) {
+          const targetRowIdx = visibleRowIndices[targetVis];
+          if (targetRowIdx === undefined) continue;
+          const offset = (targetVis - (normalizedRange.maxRow + 1)) % srcHeight;
+          const srcRowIdx = visibleRowIndices[normalizedRange.minRow + offset];
+          if (srcRowIdx === undefined) continue;
+
+          for (let colIdx = normalizedRange.minCol; colIdx <= normalizedRange.maxCol; colIdx++) {
+            const srcVal = result.matrix[srcRowIdx]?.[colIdx] ?? '';
+            onPatchCell(targetRowIdx, colIdx, srcVal);
+          }
+        }
+
+        // Extend active selection to include the newly filled cells just like Excel.
+        setCellRange({
+          anchorVisPos: normalizedRange.minRow,
+          anchorCol: normalizedRange.minCol,
+          focusVisPos: fillPreviewEndVisPos,
+          focusCol: normalizedRange.maxCol,
+        });
+      }
+
+      isFillingRef.current = false;
+      setFillPreviewEndVisPos(null);
+    };
+
+    window.addEventListener('mouseup', handleMouseUp);
+    return () => window.removeEventListener('mouseup', handleMouseUp);
+  }, [normalizedRange, fillPreviewEndVisPos, visibleRowIndices, result.matrix, onPatchCell]);
+
+  const toggleRowSelection = (rowIndex: number, visPos: number, shiftKey: boolean) => {
+    setSelectedRows((prev) => {
+      const next = new Set(prev);
+      if (shiftKey && lastCheckedVisPosRef.current !== null) {
+        const start = Math.min(lastCheckedVisPosRef.current, visPos);
+        const end = Math.max(lastCheckedVisPosRef.current, visPos);
+        for (let i = start; i <= end; i++) {
+          const rIdx = visibleRowIndices[i];
+          if (rIdx !== undefined) next.add(rIdx);
+        }
+      } else if (next.has(rowIndex)) {
+        next.delete(rowIndex);
+      } else {
+        next.add(rowIndex);
+      }
+      return next;
+    });
+    lastCheckedVisPosRef.current = visPos;
+  };
+
+  const allVisibleSelected =
+    visibleRowIndices.length > 0 && visibleRowIndices.every((rIdx) => selectedRows.has(rIdx));
+
+  const toggleAllVisibleRows = () => {
+    setSelectedRows((prev) => {
+      const next = new Set(prev);
+      if (allVisibleSelected) {
+        for (const rIdx of visibleRowIndices) next.delete(rIdx);
+      } else {
+        for (const rIdx of visibleRowIndices) next.add(rIdx);
+      }
+      return next;
+    });
+  };
+
+  const handleDeleteSelectedRows = () => {
+    if (!onDeleteRows || selectedRows.size === 0) return;
+    onDeleteRows(Array.from(selectedRows));
+    setSelectedRows(new Set());
+    setCellRange(null);
+    setSelected(null);
   };
 
   const handleJumpNextError = () => {
@@ -227,6 +354,27 @@ export function SheetGrid<TColumns extends ColumnRecord>({
             }}
           />
 
+          {onDeleteRows && selectedRows.size > 0 && (
+            <button
+              type="button"
+              {...slotProps('dangerButton', 'sg-btn sg-btn-danger sg-btn-sm', styling)}
+              onClick={handleDeleteSelectedRows}
+            >
+              Delete Rows ({numberFmt.format(selectedRows.size)})
+            </button>
+          )}
+
+          {selectedCellCount > 1 && (
+            <button
+              type="button"
+              {...slotProps('secondaryButton', 'sg-btn sg-btn-secondary sg-btn-sm', styling)}
+              onClick={clearSelectedRange}
+              title="Clear values in selected cells (Delete)"
+            >
+              Clear ({numberFmt.format(selectedCellCount)} cells)
+            </button>
+          )}
+
           {result.invalidRowCount > 0 && (
             <button
               type="button"
@@ -320,10 +468,31 @@ export function SheetGrid<TColumns extends ColumnRecord>({
         </div>
       )}
 
-      <div {...slotProps('tableWrap', 'sg-table-wrap', styling)}>
+      <div
+        {...slotProps('tableWrap', 'sg-table-wrap', styling)}
+        tabIndex={0}
+        onKeyDown={(e) => {
+          if (editing) return;
+          if ((e.key === 'Delete' || e.key === 'Backspace') && normalizedRange) {
+            e.preventDefault();
+            clearSelectedRange();
+          }
+        }}
+      >
         <table {...slotProps('table', 'sg-table', styling)}>
           <thead {...slotProps('thead', 'sg-thead', styling)}>
             <tr>
+              {onDeleteRows && (
+                <th className={!unstyled ? 'sg-th sg-checkbox-col' : undefined}>
+                  <input
+                    type="checkbox"
+                    aria-label="Select all rows on page"
+                    className={!unstyled ? 'sg-checkbox' : undefined}
+                    checked={allVisibleSelected}
+                    onChange={toggleAllVisibleRows}
+                  />
+                </th>
+              )}
               <th {...slotProps('th', 'sg-th', styling)}>#</th>
               {headers.map((rawHeader, colIdx) => {
                 const colKey = result.headers.indexToColumnKey.get(colIdx);
@@ -343,7 +512,7 @@ export function SheetGrid<TColumns extends ColumnRecord>({
             {visibleRowIndices.length === 0 ? (
               <tr>
                 <td
-                  colSpan={headers.length + 1}
+                  colSpan={headers.length + (onDeleteRows ? 2 : 1)}
                   style={{ padding: 24, textAlign: 'center', opacity: 0.7 }}
                 >
                   {filterMode === 'errors'
@@ -352,12 +521,36 @@ export function SheetGrid<TColumns extends ColumnRecord>({
                 </td>
               </tr>
             ) : (
-              visibleRowIndices.map((rowIndex) => {
+              visibleRowIndices.map((rowIndex, visPos) => {
                 const row = result.matrix[rowIndex] ?? [];
                 const rowErrors = result.errors.get(rowIndex);
+                const isRowChecked = selectedRows.has(rowIndex);
 
                 return (
-                  <tr key={rowIndex} {...slotProps('tr', 'sg-tr', styling)}>
+                  <tr
+                    key={rowIndex}
+                    {...slotProps(
+                      'tr',
+                      'sg-tr',
+                      styling,
+                      cx(isRowChecked && !unstyled && 'sg-tr-selected'),
+                    )}
+                  >
+                    {onDeleteRows && (
+                      <td className={!unstyled ? 'sg-td sg-checkbox-col' : undefined}>
+                        <input
+                          type="checkbox"
+                          aria-label={`Select row ${rowIndex + 2}`}
+                          className={!unstyled ? 'sg-checkbox' : undefined}
+                          checked={isRowChecked}
+                          onChange={() => undefined}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleRowSelection(rowIndex, visPos, e.shiftKey);
+                          }}
+                        />
+                      </td>
+                    )}
                     <td
                       className={!unstyled ? 'sg-td sg-td-rownum' : undefined}
                       title={`Excel row ${rowIndex + 2}`}
@@ -369,6 +562,23 @@ export function SheetGrid<TColumns extends ColumnRecord>({
                       const cellErr = rowErrors?.[colIdx];
                       const isSelected =
                         selected?.rowIndex === rowIndex && selected?.colIndex === colIdx;
+                      const isInRange =
+                        normalizedRange !== null &&
+                        visPos >= normalizedRange.minRow &&
+                        visPos <= normalizedRange.maxRow &&
+                        colIdx >= normalizedRange.minCol &&
+                        colIdx <= normalizedRange.maxCol;
+                      const isFillPreview =
+                        normalizedRange !== null &&
+                        fillPreviewEndVisPos !== null &&
+                        visPos > normalizedRange.maxRow &&
+                        visPos <= fillPreviewEndVisPos &&
+                        colIdx >= normalizedRange.minCol &&
+                        colIdx <= normalizedRange.maxCol;
+                      const isFillHandleCorner =
+                        normalizedRange !== null &&
+                        visPos === normalizedRange.maxRow &&
+                        colIdx === normalizedRange.maxCol;
                       const isEditing =
                         editing?.rowIndex === rowIndex && editing?.colIndex === colIdx;
                       const value = row[colIdx] ?? '';
@@ -387,13 +597,46 @@ export function SheetGrid<TColumns extends ColumnRecord>({
                             cx(
                               cellErr && !unstyled && 'sg-cell-error',
                               cellErr && classNames?.errorCell,
+                              isInRange && !isSelected && !unstyled && 'sg-cell-in-range',
+                              isFillPreview && !unstyled && 'sg-cell-fill-preview',
                               isSelected && !isEditing && !unstyled && 'sg-cell-selected',
                             ),
                           )}
                           data-invalid={cellErr ? 'true' : 'false'}
                           title={cellErr ? `[${cellErr.code}] ${cellErr.message}` : value}
-                          onClick={() => {
+                          onMouseDown={(e) => {
+                            if (e.button !== 0 || isEditing) return;
                             setSelected({ rowIndex, colIndex: colIdx });
+                            if (e.shiftKey && cellRange) {
+                              setCellRange({
+                                ...cellRange,
+                                focusVisPos: visPos,
+                                focusCol: colIdx,
+                              });
+                            } else {
+                              isSelectingRangeRef.current = true;
+                              setCellRange({
+                                anchorVisPos: visPos,
+                                anchorCol: colIdx,
+                                focusVisPos: visPos,
+                                focusCol: colIdx,
+                              });
+                            }
+                          }}
+                          onMouseEnter={() => {
+                            if (isSelectingRangeRef.current) {
+                              setCellRange((prev) =>
+                                prev
+                                  ? { ...prev, focusVisPos: visPos, focusCol: colIdx }
+                                  : prev,
+                              );
+                            } else if (isFillingRef.current && normalizedRange) {
+                              setFillPreviewEndVisPos(
+                                visPos > normalizedRange.maxRow ? visPos : null,
+                              );
+                            }
+                          }}
+                          onDoubleClick={() => {
                             if (!isEditing) {
                               setEditing({ rowIndex, colIndex: colIdx, draft: value });
                             }
@@ -434,7 +677,20 @@ export function SheetGrid<TColumns extends ColumnRecord>({
                               />
                             )
                           ) : (
-                            value
+                            <>
+                              {value}
+                              {isFillHandleCorner && !unstyled && (
+                                <span
+                                  className="sg-fill-handle"
+                                  title="Drag down to fill cells"
+                                  onMouseDown={(e) => {
+                                    e.stopPropagation();
+                                    e.preventDefault();
+                                    isFillingRef.current = true;
+                                  }}
+                                />
+                              )}
+                            </>
                           )}
                         </td>
                       );

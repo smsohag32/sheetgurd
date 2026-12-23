@@ -94,6 +94,7 @@ export function SheetGuardWorkbench<TColumns extends ColumnRecord>({
     editHistory,
     validateFile,
     patchCell,
+    deleteRows,
     patchColumnMapping,
     undo,
     redo,
@@ -262,6 +263,9 @@ export function SheetGuardWorkbench<TColumns extends ColumnRecord>({
             revision={revision}
             onPatchCell={(r, c, v) => {
               patchCell(r, c, v);
+            }}
+            onDeleteRows={(rows) => {
+              void deleteRows(rows);
             }}
             canUndo={canUndo}
             canRedo={canRedo}
