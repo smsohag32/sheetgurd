@@ -11,6 +11,7 @@ import type { ColumnRecord } from '../core/schema/defineSheetSchema.js';
 import type { ValidationResult } from '../core/validator/validateWorkbook.js';
 import type { CellEditEntry } from '../react/useSheetValidator.js';
 import { EditHistoryDrawer } from './EditHistoryDrawer.js';
+import { SheetSelect } from './SheetSelect.js';
 import { cx, slotProps, type SheetGuardStylingProps } from './types.js';
 
 export type GridFilterMode = 'all' | 'errors';
@@ -79,9 +80,14 @@ export function SheetGrid<TColumns extends ColumnRecord>({
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(defaultPageSize);
   const [jumpInput, setJumpInput] = useState('');
+  const [selected, setSelected] = useState<{ rowIndex: number; colIndex: number } | null>(null);
   const [editing, setEditing] = useState<{ rowIndex: number; colIndex: number; draft: string } | null>(
     null,
   );
+  const [findOpen, setFindOpen] = useState(false);
+  const [findText, setFindText] = useState('');
+  const [replaceText, setReplaceText] = useState('');
+  const [errorCursor, setErrorCursor] = useState(0);
 
   // Filter row indices without cloning `result.matrix`.
   const filteredRowIndices = useMemo(() => {
@@ -124,7 +130,48 @@ export function SheetGrid<TColumns extends ColumnRecord>({
     setEditing(null);
   };
 
+  const handleJumpNextError = () => {
+    const invalidRows = result.invalidRowIndices;
+    if (invalidRows.length === 0) return;
+    const targetRowIdx = invalidRows[errorCursor % invalidRows.length]!;
+    setErrorCursor((c) => c + 1);
+    const rowErrs = result.errors.get(targetRowIdx);
+    const firstErrCol = rowErrs ? Number(Object.keys(rowErrs)[0] ?? 0) : 0;
+
+    // Locate the target row in the active filtered list and jump directly to its page.
+    const pos = filteredRowIndices.indexOf(targetRowIdx);
+    if (pos !== -1) {
+      setPage(Math.floor(pos / pageSize) + 1);
+    } else {
+      setFilterMode('errors');
+      setSearchQuery('');
+      const errPos = invalidRows.indexOf(targetRowIdx);
+      setPage(Math.floor(Math.max(0, errPos) / pageSize) + 1);
+    }
+    setSelected({ rowIndex: targetRowIdx, colIndex: firstErrCol });
+  };
+
+  const handleReplaceAll = () => {
+    const needle = findText;
+    if (!needle) return;
+    for (let i = 0; i < filteredRowIndices.length; i++) {
+      const rIdx = filteredRowIndices[i]!;
+      const row = result.matrix[rIdx];
+      if (!row) continue;
+      for (let c = 0; c < row.length; c++) {
+        const cellVal = row[c] ?? '';
+        if (cellVal === needle) {
+          onPatchCell(rIdx, c, replaceText);
+        }
+      }
+    }
+  };
+
   const headers = result.headers.rawHeaders;
+  const pageSizeOptions = [25, 50, 100, 250].map((size) => ({
+    value: String(size),
+    label: `${size} / page`,
+  }));
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -180,6 +227,26 @@ export function SheetGrid<TColumns extends ColumnRecord>({
             }}
           />
 
+          {result.invalidRowCount > 0 && (
+            <button
+              type="button"
+              {...slotProps('dangerButton', 'sg-btn sg-btn-danger sg-btn-sm', styling)}
+              onClick={handleJumpNextError}
+              title="Jump to next validation error"
+            >
+              Next Error
+            </button>
+          )}
+
+          <button
+            type="button"
+            {...slotProps('secondaryButton', 'sg-btn sg-btn-secondary sg-btn-sm', styling)}
+            onClick={() => setFindOpen((v) => !v)}
+            title="Find and replace across visible rows"
+          >
+            Find &amp; Replace
+          </button>
+
           {editHistory !== undefined && (
             <button
               type="button"
@@ -217,6 +284,41 @@ export function SheetGrid<TColumns extends ColumnRecord>({
           )}
         </div>
       </div>
+
+      {findOpen && (
+        <div className={!unstyled ? 'sg-find-bar' : undefined}>
+          <input
+            type="text"
+            placeholder="Find exact value..."
+            value={findText}
+            className={!unstyled ? 'sg-input' : undefined}
+            onChange={(e) => setFindText(e.target.value)}
+          />
+          <input
+            type="text"
+            placeholder="Replace with..."
+            value={replaceText}
+            className={!unstyled ? 'sg-input' : undefined}
+            onChange={(e) => setReplaceText(e.target.value)}
+          />
+          <button
+            type="button"
+            disabled={findText.length === 0}
+            {...slotProps('primaryButton', 'sg-btn sg-btn-primary sg-btn-sm', styling)}
+            onClick={handleReplaceAll}
+          >
+            Replace All
+          </button>
+          <button
+            type="button"
+            className={!unstyled ? 'sg-icon-btn' : undefined}
+            aria-label="Close find and replace"
+            onClick={() => setFindOpen(false)}
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       <div {...slotProps('tableWrap', 'sg-table-wrap', styling)}>
         <table {...slotProps('table', 'sg-table', styling)}>
@@ -265,9 +367,15 @@ export function SheetGrid<TColumns extends ColumnRecord>({
 
                     {headers.map((_, colIdx) => {
                       const cellErr = rowErrors?.[colIdx];
+                      const isSelected =
+                        selected?.rowIndex === rowIndex && selected?.colIndex === colIdx;
                       const isEditing =
                         editing?.rowIndex === rowIndex && editing?.colIndex === colIdx;
                       const value = row[colIdx] ?? '';
+                      const colKey = result.headers.indexToColumnKey.get(colIdx);
+                      const colMeta = colKey ? result.schema.columns[colKey]?.config : undefined;
+                      const enumValues =
+                        colMeta?.kind === 'enum' && colMeta.values ? colMeta.values : undefined;
 
                       return (
                         <td
@@ -279,35 +387,52 @@ export function SheetGrid<TColumns extends ColumnRecord>({
                             cx(
                               cellErr && !unstyled && 'sg-cell-error',
                               cellErr && classNames?.errorCell,
+                              isSelected && !isEditing && !unstyled && 'sg-cell-selected',
                             ),
                           )}
                           data-invalid={cellErr ? 'true' : 'false'}
                           title={cellErr ? `[${cellErr.code}] ${cellErr.message}` : value}
                           onClick={() => {
+                            setSelected({ rowIndex, colIndex: colIdx });
                             if (!isEditing) {
                               setEditing({ rowIndex, colIndex: colIdx, draft: value });
                             }
                           }}
                         >
                           {isEditing ? (
-                            <input
-                              autoFocus
-                              value={editing.draft}
-                              {...slotProps('cellInput', 'sg-cell-input', styling)}
-                              onChange={(e) =>
-                                setEditing({ ...editing, draft: e.target.value })
-                              }
-                              onBlur={commitEdit}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') {
-                                  e.preventDefault();
-                                  commitEdit();
-                                } else if (e.key === 'Escape') {
-                                  e.preventDefault();
+                            enumValues ? (
+                              <SheetSelect
+                                compact
+                                value={editing.draft}
+                                options={enumValues.map((v) => ({ value: v, label: v }))}
+                                placeholder="Select value..."
+                                searchable={enumValues.length > 6}
+                                unstyled={unstyled}
+                                onChange={(nextVal) => {
+                                  onPatchCell(rowIndex, colIdx, nextVal);
                                   setEditing(null);
+                                }}
+                              />
+                            ) : (
+                              <input
+                                autoFocus
+                                value={editing.draft}
+                                {...slotProps('cellInput', 'sg-cell-input', styling)}
+                                onChange={(e) =>
+                                  setEditing({ ...editing, draft: e.target.value })
                                 }
-                              }}
-                            />
+                                onBlur={commitEdit}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    commitEdit();
+                                  } else if (e.key === 'Escape') {
+                                    e.preventDefault();
+                                    setEditing(null);
+                                  }
+                                }}
+                              />
+                            )
                           ) : (
                             value
                           )}
@@ -330,21 +455,20 @@ export function SheetGrid<TColumns extends ColumnRecord>({
         </span>
 
         <div className={!unstyled ? 'sg-page-controls' : undefined}>
-          <select
-            className={!unstyled ? 'sg-select' : undefined}
-            aria-label="Rows per page"
-            value={pageSize}
-            onChange={(e) => {
-              setPageSize(Number(e.target.value));
-              setPage(1);
-            }}
-          >
-            {[25, 50, 100, 250].map((size) => (
-              <option key={size} value={size}>
-                {size} / page
-              </option>
-            ))}
-          </select>
+          <div style={{ width: 112 }}>
+            <SheetSelect
+              compact
+              searchable={false}
+              ariaLabel="Rows per page"
+              value={String(pageSize)}
+              options={pageSizeOptions}
+              unstyled={unstyled}
+              onChange={(val) => {
+                setPageSize(Number(val));
+                setPage(1);
+              }}
+            />
+          </div>
 
           <button
             type="button"
