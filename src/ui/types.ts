@@ -39,7 +39,8 @@ export type SheetGuardSlot =
   | 'secondaryButton'
   | 'dangerButton'
   | 'badge'
-  | 'errorBanner';
+  | 'errorBanner'
+  | 'drawer';
 
 export type SheetGuardClassNames = Partial<Record<SheetGuardSlot, string>>;
 export type SheetGuardStyles = Partial<Record<SheetGuardSlot, CSSProperties>>;

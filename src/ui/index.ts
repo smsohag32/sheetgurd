@@ -18,6 +18,9 @@ export type { ColumnMapperProps } from './ColumnMapper.js';
 export { SheetGrid } from './SheetGrid.js';
 export type { GridFilterMode, SheetGridProps } from './SheetGrid.js';
 
+export { EditHistoryDrawer } from './EditHistoryDrawer.js';
+export type { EditHistoryDrawerProps } from './EditHistoryDrawer.js';
+
 export { cx, slotProps } from './types.js';
 export type {
   SheetGuardClassNames,
