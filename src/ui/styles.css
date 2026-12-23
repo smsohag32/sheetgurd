@@ -6,27 +6,27 @@
  */
 
 :root {
-  --sg-font: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-  --sg-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  --sg-bg: #ffffff;
-  --sg-surface: #f8fafc;
-  --sg-surface-hover: #f1f5f9;
-  --sg-border: #e2e8f0;
-  --sg-border-strong: #cbd5e1;
-  --sg-text: #0f172a;
-  --sg-text-muted: #64748b;
-  --sg-primary: #0f172a;
-  --sg-primary-hover: #1e293b;
-  --sg-primary-text: #ffffff;
-  --sg-danger: #dc2626;
+  --sg-font: var(--font-sans, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif);
+  --sg-font-mono: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
+  --sg-bg: var(--card, var(--background, #ffffff));
+  --sg-surface: var(--muted, #f8fafc);
+  --sg-surface-hover: var(--accent, #f1f5f9);
+  --sg-border: var(--border, #e2e8f0);
+  --sg-border-strong: var(--input, #cbd5e1);
+  --sg-text: var(--foreground, #0f172a);
+  --sg-text-muted: var(--muted-foreground, #64748b);
+  --sg-primary: var(--primary, #0f172a);
+  --sg-primary-hover: var(--primary, #1e293b);
+  --sg-primary-text: var(--primary-foreground, #ffffff);
+  --sg-danger: var(--destructive, #dc2626);
   --sg-danger-bg: #fef2f2;
   --sg-danger-border: #fca5a5;
   --sg-danger-text: #991b1b;
   --sg-success: #16a34a;
   --sg-success-bg: #f0fdf4;
   --sg-success-text: #166534;
-  --sg-radius: 10px;
-  --sg-radius-sm: 6px;
+  --sg-radius: var(--radius, 10px);
+  --sg-radius-sm: calc(var(--radius, 10px) - 3px);
   --sg-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
 }
 
