@@ -96,6 +96,12 @@ export interface ValidationResult<TColumns extends ColumnRecord> {
   patchCell(rowIndex: number, colIndex: number, newValue: string): PatchCellResult;
 
   /**
+   * Removes one or more 0-based data rows from the in-memory matrix and returns
+   * a freshly re-validated `ValidationResult` with updated error and uniqueness indices.
+   */
+  deleteRows(rowIndices: readonly number[]): Promise<ValidationResult<TColumns>>;
+
+  /**
    * Re-resolves headers using new manual mappings and re-validates the already-parsed
    * in-memory matrix without re-reading the original file.
    */
@@ -584,6 +590,26 @@ async function validateParsedSheet<TColumns extends ColumnRecord>(
         affectedRows: Array.from(affected),
         cellError: errors.get(rowIndex)?.[colIndex] ?? null,
       };
+    },
+
+    deleteRows(rowIndices: readonly number[]) {
+      const toRemove = new Set(rowIndices.filter((idx) => idx >= 0 && idx < matrix.length));
+      if (toRemove.size === 0) {
+        return Promise.resolve(result);
+      }
+      const nextRows = matrix.filter((_, idx) => !toRemove.has(idx));
+      return validateParsedSheet(
+        {
+          sheetName: parsed.sheetName,
+          headers: effectiveHeaders,
+          rows: nextRows,
+        },
+        schema,
+        {
+          ...options,
+          headerRowIndex: 0,
+        },
+      );
     },
 
     patchColumnMapping(manualMapping) {

@@ -157,6 +157,28 @@ describe('validateWorkbook engine', () => {
     expect(result.toTypedRows()[0]?.accountNumber).toBe('LN-2026-099');
   });
 
+  it('deletes multiple selected rows and re-validates uniqueness and row indices cleanly', async () => {
+    const csv = [
+      'accountNumber,segment,balance,disbursementDate,maturityDate',
+      'LN-2026-001,SME,1000,2026-01-01,2027-01-01',
+      'LN-2026-001,RETAIL,2000,2026-01-01,2027-01-01',
+      'LN-2026-003,CORPORATE,3000,2026-01-01,2027-01-01',
+    ].join('\n');
+
+    const initial = await validateWorkbook(csv, loansSchema);
+    expect(initial.isValid).toBe(false);
+    expect(initial.invalidRowIndices).toEqual([0, 1]);
+
+    // Deleting duplicate row 1 should leave rows 0 and 2 completely valid.
+    const afterDelete = await initial.deleteRows([1]);
+    expect(afterDelete.totalRows).toBe(2);
+    expect(afterDelete.isValid).toBe(true);
+    expect(afterDelete.toTypedRows().map((r) => r.accountNumber)).toEqual([
+      'LN-2026-001',
+      'LN-2026-003',
+    ]);
+  });
+
   it('runs datasetRules on empty datasets', async () => {
     const result = await validateWorkbook(
       'accountNumber,segment,balance,disbursementDate,maturityDate\n',

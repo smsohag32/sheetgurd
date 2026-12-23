@@ -285,6 +285,20 @@ export function useSheetValidator<TColumns extends ColumnRecord>(
     [syncHistoryFlags],
   );
 
+  const deleteRows = useCallback(
+    async (rowIndices: readonly number[]): Promise<ValidationResult<TColumns> | null> => {
+      const current = resultRef.current;
+      if (!current || rowIndices.length === 0) return current;
+      const next = await current.deleteRows(rowIndices);
+      resultRef.current = next;
+      clearHistory();
+      setResult(next);
+      setRevision((r) => r + 1);
+      return next;
+    },
+    [clearHistory],
+  );
+
   const patchColumnMapping = useCallback(
     async (
       manualMapping: Readonly<Record<number, string>>,
@@ -350,6 +364,7 @@ export function useSheetValidator<TColumns extends ColumnRecord>(
     editCount: editHistory.length,
     validateFile,
     patchCell,
+    deleteRows,
     patchColumnMapping,
     undo,
     redo,
