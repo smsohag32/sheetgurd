@@ -38,11 +38,15 @@ export interface UseSheetValidatorOptions {
   maxHistory?: number;
 }
 
-interface CellEditEntry {
+export interface CellEditEntry {
+  id: string;
   rowIndex: number;
   colIndex: number;
+  columnKey?: string;
+  columnLabel: string;
   previousValue: string;
   nextValue: string;
+  timestamp: number;
 }
 
 const INITIAL_PROGRESS: ValidationProgress = {
@@ -93,9 +97,11 @@ export function useSheetValidator<TColumns extends ColumnRecord>(
   const [revision, setRevision] = useState(0);
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
+  const [editHistory, setEditHistory] = useState<readonly CellEditEntry[]>([]);
 
   const abortRef = useRef<AbortController | null>(null);
   const runIdRef = useRef(0);
+  const editSeqRef = useRef(0);
   const resultRef = useRef<ValidationResult<TColumns> | null>(null);
   const undoStackRef = useRef<CellEditEntry[]>([]);
   const redoStackRef = useRef<CellEditEntry[]>([]);
@@ -103,6 +109,7 @@ export function useSheetValidator<TColumns extends ColumnRecord>(
   const syncHistoryFlags = useCallback(() => {
     setCanUndo(undoStackRef.current.length > 0);
     setCanRedo(redoStackRef.current.length > 0);
+    setEditHistory([...undoStackRef.current]);
   }, []);
 
   const clearHistory = useCallback(() => {
@@ -208,12 +215,21 @@ export function useSheetValidator<TColumns extends ColumnRecord>(
       }
 
       const patchOutcome = current.patchCell(rowIndex, colIndex, newValue);
+      const colKey = current.headers.indexToColumnKey.get(colIndex);
+      const colLabel =
+        (colKey ? current.schema.columns[colKey]?.config.label : undefined) ??
+        current.headers.rawHeaders[colIndex] ??
+        `Col ${colIndex + 1}`;
 
       undoStackRef.current.push({
+        id: `edit-${++editSeqRef.current}`,
         rowIndex,
         colIndex,
+        columnKey: colKey,
+        columnLabel: colLabel,
         previousValue,
         nextValue: newValue,
+        timestamp: Date.now(),
       });
       if (undoStackRef.current.length > maxHistory) {
         undoStackRef.current.shift();
@@ -250,6 +266,24 @@ export function useSheetValidator<TColumns extends ColumnRecord>(
     setRevision((r) => r + 1);
     return patchOutcome;
   }, [syncHistoryFlags]);
+
+  const revertEdit = useCallback(
+    (editId: string): PatchCellResult | null => {
+      const current = resultRef.current;
+      if (!current) return null;
+      const idx = undoStackRef.current.findIndex((item) => item.id === editId);
+      if (idx === -1) return null;
+      const [entry] = undoStackRef.current.splice(idx, 1);
+      if (!entry) return null;
+
+      const patchOutcome = current.patchCell(entry.rowIndex, entry.colIndex, entry.previousValue);
+      redoStackRef.current.push(entry);
+      syncHistoryFlags();
+      setRevision((r) => r + 1);
+      return patchOutcome;
+    },
+    [syncHistoryFlags],
+  );
 
   const patchColumnMapping = useCallback(
     async (
@@ -312,11 +346,14 @@ export function useSheetValidator<TColumns extends ColumnRecord>(
     revision,
     canUndo,
     canRedo,
+    editHistory,
+    editCount: editHistory.length,
     validateFile,
     patchCell,
     patchColumnMapping,
     undo,
     redo,
+    revertEdit,
     downloadTemplate,
     downloadErrorReport,
     downloadCleanWorkbook,

@@ -3,7 +3,11 @@
  */
 
 export { useSheetValidator } from './useSheetValidator.js';
-export type { UseSheetValidatorOptions, ValidatorStatus } from './useSheetValidator.js';
+export type {
+  CellEditEntry,
+  UseSheetValidatorOptions,
+  ValidatorStatus,
+} from './useSheetValidator.js';
 
 export {
   createSheetStagingStore,
