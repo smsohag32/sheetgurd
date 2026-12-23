@@ -66,19 +66,22 @@ export function EditHistoryDrawer({
         onClick={(e) => e.stopPropagation()}
       >
         <div className={!unstyled ? 'sg-drawer-header' : undefined}>
-          <div>
-            <h3 className={!unstyled ? 'sg-drawer-title' : undefined}>
-              Edit History ({entries.length})
-            </h3>
-            <p className={!unstyled ? 'sg-subtitle' : undefined}>
+          <div className={!unstyled ? 'sg-drawer-heading' : undefined}>
+            <div className={!unstyled ? 'sg-drawer-title-row' : undefined}>
+              <h3 className={!unstyled ? 'sg-drawer-title' : undefined}>Edit History</h3>
+              <span className={!unstyled ? 'sg-history-pill-count' : undefined}>
+                {entries.length}
+              </span>
+            </div>
+            <p className={!unstyled ? 'sg-drawer-subtitle' : undefined}>
               Inline cell modifications made in this session
             </p>
           </div>
-          <div className={!unstyled ? 'sg-actions' : undefined}>
+          <div className={!unstyled ? 'sg-drawer-actions' : undefined}>
             {onUndoLast && entries.length > 0 && (
               <button
                 type="button"
-                {...slotProps('secondaryButton', 'sg-btn sg-btn-secondary', styling)}
+                {...slotProps('secondaryButton', 'sg-btn sg-btn-secondary sg-btn-sm', styling)}
                 onClick={onUndoLast}
               >
                 Undo Last
@@ -87,10 +90,10 @@ export function EditHistoryDrawer({
             <button
               type="button"
               aria-label="Close edit history"
-              {...slotProps('secondaryButton', 'sg-btn sg-btn-secondary', styling)}
+              className={!unstyled ? 'sg-icon-btn' : undefined}
               onClick={onClose}
             >
-              Close
+              ✕
             </button>
           </div>
         </div>
