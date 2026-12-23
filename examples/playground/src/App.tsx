@@ -197,7 +197,7 @@ export function App() {
               className="pg-brand-logo"
             />
             <span className="pg-brand-name">sheetguard</span>
-            <span className="pg-brand-version">v0.2.2</span>
+            <span className="pg-brand-version">v0.3.0</span>
           </button>
         </div>
 
