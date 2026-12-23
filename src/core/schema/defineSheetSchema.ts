@@ -39,7 +39,12 @@ export interface RowRule<TColumns extends ColumnRecord> {
   validate: (
     row: Partial<InferColumns<TColumns>>,
     rowIndex: number,
-  ) => RowRuleViolation<keyof TColumns & string> | RowRuleViolation<keyof TColumns & string>[] | null | undefined;
+  ) =>
+    | RowRuleViolation<keyof TColumns & string>
+    | RowRuleViolation<string>
+    | readonly RowRuleViolation<string>[]
+    | null
+    | undefined;
 }
 
 /**
@@ -89,6 +94,13 @@ export interface SheetSchema<TColumns extends ColumnRecord = ColumnRecord> {
    */
   readonly rowRulesByColumn: ReadonlyMap<string, readonly RowRule<TColumns>[]>;
 }
+
+/**
+ * Erased SheetSchema alias useful for registries and generic factories returning
+ * one of several schemas without manual type casts.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type AnySheetSchema = SheetSchema<any>;
 
 /**
  * Extracts the strongly-typed row shape from a `defineSheetSchema(...)` instance.

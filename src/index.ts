@@ -26,6 +26,7 @@ export type {
 
 export { defineSheetSchema } from './core/schema/defineSheetSchema.js';
 export type {
+  AnySheetSchema,
   ColumnRecord,
   DatasetRule,
   DatasetRuleContext,
