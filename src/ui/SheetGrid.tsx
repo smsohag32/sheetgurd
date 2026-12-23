@@ -74,6 +74,14 @@ export interface SheetGridProps<TColumns extends ColumnRecord> extends SheetGuar
 
 type DragMode = 'none' | 'cell' | 'row' | 'col' | 'fill' | 'resize-col';
 
+interface ContextMenuState {
+  x: number;
+  y: number;
+  target: 'cell' | 'row' | 'col';
+  visPos: number;
+  colIdx: number;
+}
+
 const numberFmt = new Intl.NumberFormat();
 const decimalFmt = new Intl.NumberFormat(undefined, { maximumFractionDigits: 4 });
 
@@ -116,6 +124,7 @@ export function SheetGrid<TColumns extends ColumnRecord>({
   const [colWidths, setColWidths] = useState<Record<number, number>>({});
   const [fillPreview, setFillPreview] = useState<FillPreviewBounds | null>(null);
   const [isDraggingUI, setIsDraggingUI] = useState(false);
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
 
   // Virtual scroll state
   const [scrollTop, setScrollTop] = useState(0);
@@ -447,6 +456,23 @@ export function SheetGrid<TColumns extends ColumnRecord>({
     };
   }, [normalizedRange, fillPreview, applyFillPreview]);
 
+  // Dismiss the right-click context menu on outside click, scroll, resize, or Escape.
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => setContextMenu(null);
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') setContextMenu(null);
+    };
+    window.addEventListener('mousedown', close);
+    window.addEventListener('resize', close);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', close);
+      window.removeEventListener('resize', close);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [contextMenu]);
+
   // Copy selected range to system clipboard in Excel-compatible TSV format.
   const copySelectionToClipboard = useCallback(async () => {
     if (!normalizedRange) return;
@@ -465,17 +491,10 @@ export function SheetGrid<TColumns extends ColumnRecord>({
     }
   }, [normalizedRange, filteredRowIndices, result.matrix]);
 
-  // Paste TSV/Excel data starting at the top-left of the active range.
-  const handleGridPaste = useCallback(
-    (e: ClipboardEvent<HTMLDivElement>) => {
-      if (editing) return;
-      const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
-
-      const text = e.clipboardData.getData('text/plain');
+  // Paste parsed TSV text directly into the active selection (shared by Ctrl+V and Context Menu Paste).
+  const pasteTsvText = useCallback(
+    (text: string) => {
       if (!text || !normalizedRange) return;
-
-      e.preventDefault();
       const parsed = parseClipboardTsv(text);
       if (parsed.length === 0) return;
 
@@ -519,7 +538,80 @@ export function SheetGrid<TColumns extends ColumnRecord>({
       });
       setFormulaDraft(null);
     },
-    [editing, normalizedRange, selectedCellCount, filteredRowIndices, colCount, onPatchCell],
+    [normalizedRange, selectedCellCount, filteredRowIndices, colCount, onPatchCell],
+  );
+
+  // Paste TSV/Excel data starting at the top-left of the active range.
+  const handleGridPaste = useCallback(
+    (e: ClipboardEvent<HTMLDivElement>) => {
+      if (editing) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+
+      const text = e.clipboardData.getData('text/plain');
+      if (!text || !normalizedRange) return;
+
+      e.preventDefault();
+      pasteTsvText(text);
+    },
+    [editing, normalizedRange, pasteTsvText],
+  );
+
+  // Excel Ctrl+D: copy top row of selection down across every row in selection.
+  const fillDownSelection = useCallback(() => {
+    if (!normalizedRange || normalizedRange.maxRow <= normalizedRange.minRow) return;
+    const srcRowIdx = filteredRowIndices[normalizedRange.minRow];
+    if (srcRowIdx === undefined) return;
+    for (let visPos = normalizedRange.minRow + 1; visPos <= normalizedRange.maxRow; visPos++) {
+      const targetRowIdx = filteredRowIndices[visPos];
+      if (targetRowIdx === undefined) continue;
+      for (let colIdx = normalizedRange.minCol; colIdx <= normalizedRange.maxCol; colIdx++) {
+        onPatchCell(targetRowIdx, colIdx, result.matrix[srcRowIdx]?.[colIdx] ?? '');
+      }
+    }
+  }, [normalizedRange, filteredRowIndices, result.matrix, onPatchCell]);
+
+  // Excel Ctrl+R: copy leftmost column of selection right across every column in selection.
+  const fillRightSelection = useCallback(() => {
+    if (!normalizedRange || normalizedRange.maxCol <= normalizedRange.minCol) return;
+    for (let visPos = normalizedRange.minRow; visPos <= normalizedRange.maxRow; visPos++) {
+      const rowIdx = filteredRowIndices[visPos];
+      if (rowIdx === undefined) continue;
+      const srcVal = result.matrix[rowIdx]?.[normalizedRange.minCol] ?? '';
+      for (let colIdx = normalizedRange.minCol + 1; colIdx <= normalizedRange.maxCol; colIdx++) {
+        onPatchCell(rowIdx, colIdx, srcVal);
+      }
+    }
+  }, [normalizedRange, filteredRowIndices, result.matrix, onPatchCell]);
+
+  // Trim leading/trailing whitespace across all cells in the active selection.
+  const trimSelectedRange = useCallback(() => {
+    if (!normalizedRange) return;
+    for (let visPos = normalizedRange.minRow; visPos <= normalizedRange.maxRow; visPos++) {
+      const rowIdx = filteredRowIndices[visPos];
+      if (rowIdx === undefined) continue;
+      for (let colIdx = normalizedRange.minCol; colIdx <= normalizedRange.maxCol; colIdx++) {
+        const cur = result.matrix[rowIdx]?.[colIdx] ?? '';
+        const trimmed = cur.trim();
+        if (trimmed !== cur) {
+          onPatchCell(rowIdx, colIdx, trimmed);
+        }
+      }
+    }
+  }, [normalizedRange, filteredRowIndices, result.matrix, onPatchCell]);
+
+  // Open viewport-clamped Excel right-click context menu.
+  const openContextMenu = useCallback(
+    (clientX: number, clientY: number, target: 'cell' | 'row' | 'col', visPos: number, colIdx: number) => {
+      const menuW = 236;
+      const menuH = 340;
+      const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+      const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+      const x = Math.max(8, Math.min(clientX, vw - menuW - 8));
+      const y = Math.max(8, Math.min(clientY, vh - menuH - 8));
+      setContextMenu({ x, y, target, visPos, colIdx });
+    },
+    [],
   );
 
   // Full Excel keyboard navigation, editing triggers, and shortcuts.
@@ -569,6 +661,16 @@ export function SheetGrid<TColumns extends ColumnRecord>({
         e.preventDefault();
         void copySelectionToClipboard();
         clearSelectedRange();
+        return;
+      }
+      if (isMod && e.key.toLowerCase() === 'd' && normalizedRange) {
+        e.preventDefault();
+        fillDownSelection();
+        return;
+      }
+      if (isMod && e.key.toLowerCase() === 'r' && normalizedRange) {
+        e.preventDefault();
+        fillRightSelection();
         return;
       }
 
@@ -684,6 +786,8 @@ export function SheetGrid<TColumns extends ColumnRecord>({
       normalizedRange,
       copySelectionToClipboard,
       clearSelectedRange,
+      fillDownSelection,
+      fillRightSelection,
       cellRange,
       virtualWindow.visibleStart,
       scrollRowPosIntoView,
@@ -977,7 +1081,255 @@ export function SheetGrid<TColumns extends ColumnRecord>({
             Find &amp; Replace
           </button>
 
-          {editHistory !== undefined && (
+          {contextMenu && (
+        <div
+          role="menu"
+          aria-label="Spreadsheet cell actions"
+          className={!unstyled ? 'sg-context-menu' : undefined}
+          data-sg-theme={theme}
+          style={{ left: contextMenu.x, top: contextMenu.y }}
+          onMouseDown={(e) => e.stopPropagation()}
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          <div className={!unstyled ? 'sg-context-header' : undefined}>
+            <span>{rangeRefLabel}</span>
+            {selectedCellCount > 1 && (
+              <span className={!unstyled ? 'sg-context-badge' : undefined}>
+                {numberFmt.format(selectedCellCount)} cells
+              </span>
+            )}
+          </div>
+
+          <button
+            type="button"
+            role="menuitem"
+            className={!unstyled ? 'sg-context-item' : undefined}
+            onClick={() => {
+              void copySelectionToClipboard();
+              clearSelectedRange();
+              setContextMenu(null);
+            }}
+          >
+            <span>Cut</span>
+            <span className={!unstyled ? 'sg-context-kbd' : undefined}>Ctrl+X</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            className={!unstyled ? 'sg-context-item' : undefined}
+            onClick={() => {
+              void copySelectionToClipboard();
+              setContextMenu(null);
+            }}
+          >
+            <span>Copy</span>
+            <span className={!unstyled ? 'sg-context-kbd' : undefined}>Ctrl+C</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            className={!unstyled ? 'sg-context-item' : undefined}
+            onClick={() => {
+              setContextMenu(null);
+              if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
+                void navigator.clipboard.readText().then((txt) => {
+                  if (txt) pasteTsvText(txt);
+                }).catch(() => undefined);
+              }
+            }}
+          >
+            <span>Paste</span>
+            <span className={!unstyled ? 'sg-context-kbd' : undefined}>Ctrl+V</span>
+          </button>
+
+          <div className={!unstyled ? 'sg-context-sep' : undefined} />
+
+          <button
+            type="button"
+            role="menuitem"
+            className={!unstyled ? 'sg-context-item' : undefined}
+            onClick={() => {
+              const targetRowIdx = filteredRowIndices[contextMenu.visPos];
+              if (targetRowIdx !== undefined) {
+                setEditing({
+                  rowIndex: targetRowIdx,
+                  colIndex: contextMenu.colIdx,
+                  draft: result.matrix[targetRowIdx]?.[contextMenu.colIdx] ?? '',
+                });
+              }
+              setContextMenu(null);
+            }}
+          >
+            <span>Edit Cell</span>
+            <span className={!unstyled ? 'sg-context-kbd' : undefined}>F2</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            className={!unstyled ? 'sg-context-item' : undefined}
+            onClick={() => {
+              clearSelectedRange();
+              setContextMenu(null);
+            }}
+          >
+            <span>Clear Contents</span>
+            <span className={!unstyled ? 'sg-context-kbd' : undefined}>Del</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            className={!unstyled ? 'sg-context-item' : undefined}
+            onClick={() => {
+              trimSelectedRange();
+              setContextMenu(null);
+            }}
+          >
+            <span>Trim Whitespace</span>
+          </button>
+
+          {normalizedRange && normalizedRange.maxRow > normalizedRange.minRow && (
+            <button
+              type="button"
+              role="menuitem"
+              className={!unstyled ? 'sg-context-item' : undefined}
+              onClick={() => {
+                fillDownSelection();
+                setContextMenu(null);
+              }}
+            >
+              <span>Fill Down</span>
+              <span className={!unstyled ? 'sg-context-kbd' : undefined}>Ctrl+D</span>
+            </button>
+          )}
+
+          {normalizedRange && normalizedRange.maxCol > normalizedRange.minCol && (
+            <button
+              type="button"
+              role="menuitem"
+              className={!unstyled ? 'sg-context-item' : undefined}
+              onClick={() => {
+                fillRightSelection();
+                setContextMenu(null);
+              }}
+            >
+              <span>Fill Right</span>
+              <span className={!unstyled ? 'sg-context-kbd' : undefined}>Ctrl+R</span>
+            </button>
+          )}
+
+          <div className={!unstyled ? 'sg-context-sep' : undefined} />
+
+          <button
+            type="button"
+            role="menuitem"
+            className={!unstyled ? 'sg-context-item' : undefined}
+            onClick={() => {
+              const rIdx = filteredRowIndices[contextMenu.visPos];
+              if (rIdx !== undefined) {
+                handleRowHeaderMouseDown(contextMenu.visPos, rIdx, false);
+                dragModeRef.current = 'none';
+                setIsDraggingUI(false);
+              }
+              setContextMenu(null);
+            }}
+          >
+            <span>Select Entire Row</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            className={!unstyled ? 'sg-context-item' : undefined}
+            onClick={() => {
+              handleColHeaderMouseDown(contextMenu.colIdx, false);
+              dragModeRef.current = 'none';
+              setIsDraggingUI(false);
+              setContextMenu(null);
+            }}
+          >
+            <span>Select Entire Column</span>
+          </button>
+
+          {onDeleteRows && (
+            <>
+              <div className={!unstyled ? 'sg-context-sep' : undefined} />
+              <button
+                type="button"
+                role="menuitem"
+                className={!unstyled ? 'sg-context-item sg-context-item-danger' : undefined}
+                onClick={() => {
+                  const targetRows =
+                    rowsPendingDelete.length > 0
+                      ? rowsPendingDelete
+                      : normalizedRange
+                        ? Array.from(
+                            { length: normalizedRange.maxRow - normalizedRange.minRow + 1 },
+                            (_, idx) => filteredRowIndices[normalizedRange.minRow + idx],
+                          ).filter((v): v is number => v !== undefined)
+                        : [];
+                  if (targetRows.length > 0) {
+                    onDeleteRows(targetRows);
+                    setSelectedRows(new Set());
+                    setCellRange(null);
+                    setSelected(null);
+                    setFormulaDraft(null);
+                  }
+                  setContextMenu(null);
+                }}
+              >
+                <span>
+                  Delete{' '}
+                  {normalizedRange && normalizedRange.maxRow > normalizedRange.minRow
+                    ? `${numberFmt.format(normalizedRange.maxRow - normalizedRange.minRow + 1)} Rows`
+                    : 'Row'}
+                </span>
+              </button>
+            </>
+          )}
+
+          {(onUndo || onRedo) && (
+            <>
+              <div className={!unstyled ? 'sg-context-sep' : undefined} />
+              {onUndo && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={!canUndo}
+                  className={!unstyled ? 'sg-context-item' : undefined}
+                  onClick={() => {
+                    onUndo();
+                    setContextMenu(null);
+                  }}
+                >
+                  <span>Undo</span>
+                  <span className={!unstyled ? 'sg-context-kbd' : undefined}>Ctrl+Z</span>
+                </button>
+              )}
+              {onRedo && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={!canRedo}
+                  className={!unstyled ? 'sg-context-item' : undefined}
+                  onClick={() => {
+                    onRedo();
+                    setContextMenu(null);
+                  }}
+                >
+                  <span>Redo</span>
+                  <span className={!unstyled ? 'sg-context-kbd' : undefined}>Ctrl+Y</span>
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
+      {editHistory !== undefined && (
             <button
               type="button"
               className={!unstyled ? 'sg-history-pill' : undefined}
@@ -1220,7 +1572,21 @@ export function SheetGrid<TColumns extends ColumnRecord>({
                       onMouseDown={(e) => {
                         if (e.button !== 0) return;
                         e.preventDefault();
+                        setContextMenu(null);
                         handleColHeaderMouseDown(colIdx, e.shiftKey);
+                      }}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        const alreadyInCol =
+                          normalizedRange !== null &&
+                          colIdx >= normalizedRange.minCol &&
+                          colIdx <= normalizedRange.maxCol &&
+                          normalizedRange.minRow === 0 &&
+                          normalizedRange.maxRow === totalFiltered - 1;
+                        if (!alreadyInCol) {
+                          handleColHeaderMouseDown(colIdx, false);
+                        }
+                        openContextMenu(e.clientX, e.clientY, 'col', 0, colIdx);
                       }}
                       onMouseEnter={() => {
                         if (dragModeRef.current === 'col') {
@@ -1355,7 +1721,21 @@ export function SheetGrid<TColumns extends ColumnRecord>({
                           onMouseDown={(e) => {
                             if (e.button !== 0) return;
                             e.preventDefault();
+                            setContextMenu(null);
                             handleRowHeaderMouseDown(visPos, rowIndex, e.shiftKey);
+                          }}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            const alreadyInRow =
+                              normalizedRange !== null &&
+                              visPos >= normalizedRange.minRow &&
+                              visPos <= normalizedRange.maxRow &&
+                              normalizedRange.minCol === 0 &&
+                              normalizedRange.maxCol === colCount - 1;
+                            if (!alreadyInRow) {
+                              handleRowHeaderMouseDown(visPos, rowIndex, false);
+                            }
+                            openContextMenu(e.clientX, e.clientY, 'row', visPos, 0);
                           }}
                           onMouseEnter={() => {
                             if (dragModeRef.current === 'row') {
@@ -1442,6 +1822,7 @@ export function SheetGrid<TColumns extends ColumnRecord>({
                               onMouseDown={(e) => {
                                 if (e.button !== 0 || isEditingCell) return;
                                 e.preventDefault();
+                                setContextMenu(null);
                                 if (editing) {
                                   commitEdit();
                                 }
@@ -1465,6 +1846,26 @@ export function SheetGrid<TColumns extends ColumnRecord>({
                                     focusCol: colIdx,
                                   });
                                 }
+                              }}
+                              onContextMenu={(e) => {
+                                e.preventDefault();
+                                const insideActiveRange =
+                                  normalizedRange !== null &&
+                                  visPos >= normalizedRange.minRow &&
+                                  visPos <= normalizedRange.maxRow &&
+                                  colIdx >= normalizedRange.minCol &&
+                                  colIdx <= normalizedRange.maxCol;
+                                if (!insideActiveRange) {
+                                  setSelected({ rowIndex, colIndex: colIdx });
+                                  setCellRange({
+                                    anchorVisPos: visPos,
+                                    anchorCol: colIdx,
+                                    focusVisPos: visPos,
+                                    focusCol: colIdx,
+                                  });
+                                  setFormulaDraft(null);
+                                }
+                                openContextMenu(e.clientX, e.clientY, 'cell', visPos, colIdx);
                               }}
                               onMouseEnter={() => {
                                 if (dragModeRef.current === 'cell') {
@@ -1656,6 +2057,254 @@ export function SheetGrid<TColumns extends ColumnRecord>({
           </div>
         </div>
       </div>
+
+      {contextMenu && (
+        <div
+          role="menu"
+          aria-label="Spreadsheet cell actions"
+          className={!unstyled ? 'sg-context-menu' : undefined}
+          data-sg-theme={theme}
+          style={{ left: contextMenu.x, top: contextMenu.y }}
+          onMouseDown={(e) => e.stopPropagation()}
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          <div className={!unstyled ? 'sg-context-header' : undefined}>
+            <span>{rangeRefLabel}</span>
+            {selectedCellCount > 1 && (
+              <span className={!unstyled ? 'sg-context-badge' : undefined}>
+                {numberFmt.format(selectedCellCount)} cells
+              </span>
+            )}
+          </div>
+
+          <button
+            type="button"
+            role="menuitem"
+            className={!unstyled ? 'sg-context-item' : undefined}
+            onClick={() => {
+              void copySelectionToClipboard();
+              clearSelectedRange();
+              setContextMenu(null);
+            }}
+          >
+            <span>Cut</span>
+            <span className={!unstyled ? 'sg-context-kbd' : undefined}>Ctrl+X</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            className={!unstyled ? 'sg-context-item' : undefined}
+            onClick={() => {
+              void copySelectionToClipboard();
+              setContextMenu(null);
+            }}
+          >
+            <span>Copy</span>
+            <span className={!unstyled ? 'sg-context-kbd' : undefined}>Ctrl+C</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            className={!unstyled ? 'sg-context-item' : undefined}
+            onClick={() => {
+              setContextMenu(null);
+              if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
+                void navigator.clipboard.readText().then((txt) => {
+                  if (txt) pasteTsvText(txt);
+                }).catch(() => undefined);
+              }
+            }}
+          >
+            <span>Paste</span>
+            <span className={!unstyled ? 'sg-context-kbd' : undefined}>Ctrl+V</span>
+          </button>
+
+          <div className={!unstyled ? 'sg-context-sep' : undefined} />
+
+          <button
+            type="button"
+            role="menuitem"
+            className={!unstyled ? 'sg-context-item' : undefined}
+            onClick={() => {
+              const targetRowIdx = filteredRowIndices[contextMenu.visPos];
+              if (targetRowIdx !== undefined) {
+                setEditing({
+                  rowIndex: targetRowIdx,
+                  colIndex: contextMenu.colIdx,
+                  draft: result.matrix[targetRowIdx]?.[contextMenu.colIdx] ?? '',
+                });
+              }
+              setContextMenu(null);
+            }}
+          >
+            <span>Edit Cell</span>
+            <span className={!unstyled ? 'sg-context-kbd' : undefined}>F2</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            className={!unstyled ? 'sg-context-item' : undefined}
+            onClick={() => {
+              clearSelectedRange();
+              setContextMenu(null);
+            }}
+          >
+            <span>Clear Contents</span>
+            <span className={!unstyled ? 'sg-context-kbd' : undefined}>Del</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            className={!unstyled ? 'sg-context-item' : undefined}
+            onClick={() => {
+              trimSelectedRange();
+              setContextMenu(null);
+            }}
+          >
+            <span>Trim Whitespace</span>
+          </button>
+
+          {normalizedRange && normalizedRange.maxRow > normalizedRange.minRow && (
+            <button
+              type="button"
+              role="menuitem"
+              className={!unstyled ? 'sg-context-item' : undefined}
+              onClick={() => {
+                fillDownSelection();
+                setContextMenu(null);
+              }}
+            >
+              <span>Fill Down</span>
+              <span className={!unstyled ? 'sg-context-kbd' : undefined}>Ctrl+D</span>
+            </button>
+          )}
+
+          {normalizedRange && normalizedRange.maxCol > normalizedRange.minCol && (
+            <button
+              type="button"
+              role="menuitem"
+              className={!unstyled ? 'sg-context-item' : undefined}
+              onClick={() => {
+                fillRightSelection();
+                setContextMenu(null);
+              }}
+            >
+              <span>Fill Right</span>
+              <span className={!unstyled ? 'sg-context-kbd' : undefined}>Ctrl+R</span>
+            </button>
+          )}
+
+          <div className={!unstyled ? 'sg-context-sep' : undefined} />
+
+          <button
+            type="button"
+            role="menuitem"
+            className={!unstyled ? 'sg-context-item' : undefined}
+            onClick={() => {
+              const rIdx = filteredRowIndices[contextMenu.visPos];
+              if (rIdx !== undefined) {
+                handleRowHeaderMouseDown(contextMenu.visPos, rIdx, false);
+                dragModeRef.current = 'none';
+                setIsDraggingUI(false);
+              }
+              setContextMenu(null);
+            }}
+          >
+            <span>Select Entire Row</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            className={!unstyled ? 'sg-context-item' : undefined}
+            onClick={() => {
+              handleColHeaderMouseDown(contextMenu.colIdx, false);
+              dragModeRef.current = 'none';
+              setIsDraggingUI(false);
+              setContextMenu(null);
+            }}
+          >
+            <span>Select Entire Column</span>
+          </button>
+
+          {onDeleteRows && (
+            <>
+              <div className={!unstyled ? 'sg-context-sep' : undefined} />
+              <button
+                type="button"
+                role="menuitem"
+                className={!unstyled ? 'sg-context-item sg-context-item-danger' : undefined}
+                onClick={() => {
+                  const targetRows =
+                    rowsPendingDelete.length > 0
+                      ? rowsPendingDelete
+                      : normalizedRange
+                        ? Array.from(
+                            { length: normalizedRange.maxRow - normalizedRange.minRow + 1 },
+                            (_, idx) => filteredRowIndices[normalizedRange.minRow + idx],
+                          ).filter((v): v is number => v !== undefined)
+                        : [];
+                  if (targetRows.length > 0) {
+                    onDeleteRows(targetRows);
+                    setSelectedRows(new Set());
+                    setCellRange(null);
+                    setSelected(null);
+                    setFormulaDraft(null);
+                  }
+                  setContextMenu(null);
+                }}
+              >
+                <span>
+                  Delete{' '}
+                  {normalizedRange && normalizedRange.maxRow > normalizedRange.minRow
+                    ? `${numberFmt.format(normalizedRange.maxRow - normalizedRange.minRow + 1)} Rows`
+                    : 'Row'}
+                </span>
+              </button>
+            </>
+          )}
+
+          {(onUndo || onRedo) && (
+            <>
+              <div className={!unstyled ? 'sg-context-sep' : undefined} />
+              {onUndo && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={!canUndo}
+                  className={!unstyled ? 'sg-context-item' : undefined}
+                  onClick={() => {
+                    onUndo();
+                    setContextMenu(null);
+                  }}
+                >
+                  <span>Undo</span>
+                  <span className={!unstyled ? 'sg-context-kbd' : undefined}>Ctrl+Z</span>
+                </button>
+              )}
+              {onRedo && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={!canRedo}
+                  className={!unstyled ? 'sg-context-item' : undefined}
+                  onClick={() => {
+                    onRedo();
+                    setContextMenu(null);
+                  }}
+                >
+                  <span>Redo</span>
+                  <span className={!unstyled ? 'sg-context-kbd' : undefined}>Ctrl+Y</span>
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      )}
 
       {editHistory !== undefined && (
         <EditHistoryDrawer
