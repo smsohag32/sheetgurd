@@ -10,6 +10,7 @@
 import { useMemo, useState } from 'react';
 import type { ColumnRecord, SheetSchema } from '../core/schema/defineSheetSchema.js';
 import type { HeaderDiagnostics, UnmappedHeader } from '../core/types.js';
+import { SheetSelect, type SheetSelectOption } from './SheetSelect.js';
 import { slotProps, type SheetGuardStylingProps } from './types.js';
 
 export interface ColumnMapperProps<TColumns extends ColumnRecord> extends SheetGuardStylingProps {
@@ -96,6 +97,18 @@ export function ColumnMapper<TColumns extends ColumnRecord>({
     onApplyMapping(manualMapping);
   };
 
+  const unmappedOptions = useMemo<SheetSelectOption[]>(
+    () => [
+      { value: '', label: 'Ignore / unmapped' },
+      ...diagnostics.unmapped.map((item) => ({
+        value: String(item.colIndex),
+        label: item.rawHeader || `Column ${item.colIndex + 1}`,
+        meta: `Col #${item.colIndex + 1}`,
+      })),
+    ],
+    [diagnostics.unmapped],
+  );
+
   const renderMappingRow = (columnKey: string, required: boolean) => {
     const colDef = schema.columns[columnKey];
     const label = colDef?.config.label ?? columnKey;
@@ -131,21 +144,16 @@ export function ColumnMapper<TColumns extends ColumnRecord>({
           )}
         </div>
 
-        <select
-          className={!unstyled ? 'sg-select' : undefined}
+        <SheetSelect
           value={selectedIdx !== undefined ? String(selectedIdx) : ''}
-          aria-label={`Select file column for ${label}`}
-          onChange={(e) => assignColumn(columnKey, e.target.value)}
-        >
-          <option value="">-- Select uploaded column --</option>
-          {diagnostics.unmapped.map((item) => (
-            <option key={item.colIndex} value={String(item.colIndex)}>
-              {item.rawHeader || `Column ${item.colIndex + 1}`} (Col #{item.colIndex + 1})
-            </option>
-          ))}
-        </select>
+          onChange={(val) => assignColumn(columnKey, val)}
+          options={unmappedOptions}
+          placeholder="Select uploaded column..."
+          ariaLabel={`Select file column for ${label}`}
+          unstyled={unstyled}
+        />
 
-        <span style={{ fontSize: 11, opacity: 0.7 }}>
+        <span className={!unstyled ? 'sg-mapper-tag' : undefined}>
           {required ? 'Required' : 'Optional'}
         </span>
       </div>

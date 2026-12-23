@@ -21,6 +21,9 @@ export type { GridFilterMode, SheetGridProps } from './SheetGrid.js';
 export { EditHistoryDrawer } from './EditHistoryDrawer.js';
 export type { EditHistoryDrawerProps } from './EditHistoryDrawer.js';
 
+export { SheetSelect } from './SheetSelect.js';
+export type { SheetSelectOption, SheetSelectProps } from './SheetSelect.js';
+
 export { cx, slotProps } from './types.js';
 export type {
   SheetGuardClassNames,
